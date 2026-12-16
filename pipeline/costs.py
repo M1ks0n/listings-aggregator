@@ -1,0 +1,180 @@
+"""Read extra costs (commission, storage room, parking) out of listing descriptions with Gemini.
+
+Usage:
+  python pipeline/costs.py                      # fill listing_details.costs for listings that lack it
+  python pipeline/costs.py --test --ids a,b,c   # write results to cost_tests instead (model comparison)
+
+Environment: SUPABASE_URL, SUPABASE_SECRET_KEY, GEMINI_API_KEY,
+             COST_MODELS (comma separated, default gemini-3.5-flash-lite), COST_LIMIT (default 40)
+"""
+import argparse
+import datetime as dt
+import json
+import os
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from db import Supabase  # noqa: E402
+
+STATUS = ["w_cenie", "obowiazkowa_doplata", "opcjonalna_doplata", "brak", "nie_wiadomo"]
+ITEM = {
+    "type": "OBJECT",
+    "properties": {
+        "status": {"type": "STRING", "enum": STATUS},
+        "price_pln": {"type": "NUMBER", "nullable": True},
+        "quote": {"type": "STRING", "nullable": True},
+    },
+    "required": ["status"],
+}
+SCHEMA = {
+    "type": "OBJECT",
+    "properties": {
+        "commission": {
+            "type": "OBJECT",
+            "properties": {
+                "status": {"type": "STRING", "enum": ["brak", "do_zaplaty", "nie_wiadomo"]},
+                "percent": {"type": "NUMBER", "nullable": True},
+                "amount_pln": {"type": "NUMBER", "nullable": True},
+                "quote": {"type": "STRING", "nullable": True},
+            },
+            "required": ["status"],
+        },
+        "storage": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["komorka", "piwnica", "nie_dotyczy"]})),
+        "parking": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["garaz", "miejsce_postojowe", "nie_dotyczy"]})),
+        "other": {
+            "type": "ARRAY",
+            "items": {
+                "type": "OBJECT",
+                "properties": {
+                    "label": {"type": "STRING"},
+                    "price_pln": {"type": "NUMBER", "nullable": True},
+                    "required": {"type": "BOOLEAN"},
+                    "quote": {"type": "STRING", "nullable": True},
+                },
+                "required": ["label", "required"],
+            },
+        },
+    },
+    "required": ["commission", "storage", "parking", "other"],
+}
+
+PROMPT = """Jesteś asystentem osoby kupującej mieszkanie. Z ogłoszenia poniżej wyciągnij TYLKO koszty i dodatki, które ogłoszenie podaje wprost. Nie zgaduj.
+
+Zasady:
+- commission (prowizja dla pośrednika płacona przez kupującego): "brak" tylko gdy ogłoszenie mówi wprost, że kupujący nie płaci prowizji (np. "bez prowizji", "0% prowizji", "oferta bezpośrednia, bez pośredników"); "do_zaplaty" gdy pisze, że kupujący płaci prowizję (podaj procent lub kwotę, jeśli są); w innym wypadku "nie_wiadomo". Sam fakt, że wystawia agencja, nie oznacza prowizji.
+- storage (komórka lokatorska lub piwnica) i parking (garaż, hala garażowa, miejsce postojowe): status "w_cenie" gdy jest wliczony w cenę mieszkania; "obowiazkowa_doplata" gdy trzeba go dokupić razem z mieszkaniem; "opcjonalna_doplata" gdy można go dokupić; "brak" gdy ogłoszenie mówi wprost, że go nie ma; "nie_wiadomo" gdy brak informacji albo nie wiadomo, czy jest w cenie. Gdy jest dopłata, podaj price_pln (kwota w złotych, "40 tys." = 40000). kind: rodzaj; "nie_dotyczy" gdy status to "brak" lub "nie_wiadomo".
+- other: inne jednorazowe opłaty dla kupującego przy zakupie (np. ogródek za dopłatą, umeblowanie za dopłatą). Nie wpisuj czynszu ani mediów.
+- quote: krótki dosłowny fragment ogłoszenia (do 15 słów), na którym się opierasz; null gdy brak.
+
+Cena mieszkania z ogłoszenia: {price} zł.
+Cechy z portalu: {features}
+
+Opis ogłoszenia:
+{description}
+"""
+
+
+def gemini(model, key, text, retries=4):
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+    body = {"contents": [{"role": "user", "parts": [{"text": text}]}],
+            "generationConfig": {"temperature": 0, "responseMimeType": "application/json",
+                                 "responseSchema": SCHEMA}}
+    for attempt in range(retries):
+        req = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
+                                     headers={"Content-Type": "application/json", "x-goog-api-key": key})
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                data = json.loads(resp.read().decode())
+            parts = data["candidates"][0]["content"]["parts"]
+            usage = data.get("usageMetadata", {})
+            return json.loads("".join(p.get("text", "") for p in parts)), usage
+        except urllib.error.HTTPError as e:
+            msg = e.read().decode()[:300]
+            if e.code in (429, 500, 503) and attempt < retries - 1:
+                time.sleep(20 * (attempt + 1))
+                continue
+            raise RuntimeError(f"HTTP {e.code}: {msg}")
+    raise RuntimeError("no answer")
+
+
+def gross(price, c):
+    """Price if everything paid for is bought: commission + every priced extra (required or optional)."""
+    total, unknown = float(price), False
+    com = c.get("commission") or {}
+    if com.get("status") == "do_zaplaty":
+        if com.get("amount_pln"):
+            total += com["amount_pln"]
+        elif com.get("percent"):
+            total += price * com["percent"] / 100
+        else:
+            unknown = True
+    for k in ("storage", "parking"):
+        it = c.get(k) or {}
+        if it.get("status") in ("obowiazkowa_doplata", "opcjonalna_doplata"):
+            if it.get("price_pln"):
+                total += it["price_pln"]
+            else:
+                unknown = True
+    for o in c.get("other") or []:
+        if o.get("price_pln"):
+            total += o["price_pln"]
+    return round(total), unknown
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--test", action="store_true")
+    ap.add_argument("--ids", default="")
+    a = ap.parse_args()
+    db = Supabase(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
+    key = os.environ["GEMINI_API_KEY"]
+    models = [m.strip() for m in os.environ.get("COST_MODELS", "gemini-3.5-flash-lite").split(",") if m.strip()]
+    limit = int(os.environ.get("COST_LIMIT", "40"))
+    gap = float(os.environ.get("COST_GAP_SECONDS", "7"))
+
+    if a.ids:
+        ids = [i.strip() for i in a.ids.split(",") if i.strip()]
+        q = "listing_id=in.(" + ",".join(urllib.parse.quote(f'"{i}"') for i in ids) + ")"
+    else:
+        q = "costs=is.null&description=not.is.null&order=updated_at.desc&limit=" + str(limit)
+    rows = db._req("GET", "listing_details?select=listing_id,description,features&" + q) or []
+    prices = {}
+    if rows:
+        idq = ",".join(urllib.parse.quote(f'"{r["listing_id"]}"') for r in rows)
+        prices = {r["id"]: r["price"] for r in db._req("GET", f"listings?select=id,price&id=in.({idq})") or []}
+    print(f"{len(rows)} listings, models: {models}")
+
+    for model in models:
+        for r in rows:
+            price = prices.get(r["listing_id"])
+            text = PROMPT.format(price=price, features=", ".join(r.get("features") or [])[:1500],
+                                 description=(r.get("description") or "")[:12000])
+            t0 = time.time()
+            try:
+                out, usage = gemini(model, key, text)
+                err = None
+            except Exception as e:
+                out, usage, err = None, {}, str(e)[:300]
+            ms = int((time.time() - t0) * 1000)
+            if out and price:
+                out["gross_pln"], out["gross_incomplete"] = gross(price, out)
+            now = dt.datetime.now(dt.timezone.utc).isoformat()
+            if a.test:
+                db.insert("cost_tests", [{"listing_id": r["listing_id"], "model": model, "result": out,
+                                          "error": err, "ms": ms, "tokens_in": usage.get("promptTokenCount"),
+                                          "tokens_out": usage.get("candidatesTokenCount")}])
+            elif out:
+                db._req("PATCH", "listing_details?listing_id=eq." + urllib.parse.quote(r["listing_id"]),
+                        {"costs": out, "costs_model": model, "costs_at": now},
+                        extra={"Prefer": "return=minimal"})
+            print(model, r["listing_id"], ms, "ms", "ERR " + err if err else json.dumps(out, ensure_ascii=False)[:200])
+            time.sleep(gap)
+
+
+if __name__ == "__main__":
+    main()
