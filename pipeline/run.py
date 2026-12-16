@@ -1,0 +1,120 @@
+"""Fetch new listings, classify, deduplicate and store everything in Supabase.
+
+Environment:
+  SEARCH_CONFIG         private JSON with searches, limits and the wanted area (GitHub secret)
+  APIFY_TOKEN           Apify API token (GitHub secret)
+  SUPABASE_URL          project URL (GitHub secret)
+  SUPABASE_SECRET_KEY   server-side key (GitHub secret)
+  MAX_ITEMS_OVERRIDE    optional, one number for every portal (first fill, manual runs)
+  PORTALS               optional, comma separated subset of portals to fetch
+  LOCAL_INPUT_DIR       optional, read <portal>.json files instead of calling Apify (tests)
+"""
+import datetime as dt
+import json
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+from db import Supabase, listing_row  # noqa: E402
+from dedupe import build_clusters, cluster  # noqa: E402
+from location import Locator  # noqa: E402
+from normalize import normalize  # noqa: E402
+from sources import actor_input, estimate_cost, run_actor  # noqa: E402
+
+
+def parse_ts(s):
+    if not s:
+        return None
+    return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+
+
+def main():
+    cfg = json.loads(os.environ["SEARCH_CONFIG"])
+    db = Supabase(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
+    token = os.environ.get("APIFY_TOKEN")
+    local_dir = os.environ.get("LOCAL_INPUT_DIR")
+    override = int(os.environ["MAX_ITEMS_OVERRIDE"]) if os.environ.get("MAX_ITEMS_OVERRIDE") else None
+    only = {p.strip() for p in os.environ.get("PORTALS", "").split(",") if p.strip()}
+    now = dt.datetime.now(dt.timezone.utc)
+    run_started = now.isoformat()
+
+    existing = {r["id"]: r for r in db.select_all("listings")}
+    print(f"listings in database: {len(existing)}")
+
+    run_log, touched = [], {}
+    for portal, pcfg in cfg["portals"].items():
+        if only and portal not in only or not pcfg.get("enabled", True):
+            continue
+        max_items = override or pcfg.get("max_items", 20)
+        note, ok = None, True
+        try:
+            if local_dir:
+                raw = json.loads((Path(local_dir) / f"{portal}.json").read_text(encoding="utf-8"))
+            else:
+                last = parse_ts(db.last_run_at(portal)) if portal == "olx" else None
+                inp = actor_input(portal, pcfg, max_items, last)
+                cap = pcfg.get("max_charge_usd", round(estimate_cost(portal, max_items) * 1.5, 3))
+                raw = run_actor(token, pcfg["actor"], inp, cap)
+        except Exception as e:  # keep going with the other portals
+            raw, ok, note = [], False, f"blad: {type(e).__name__}: {str(e)[:200]}"
+        rows = normalize(portal, raw)
+        new = [r for r in rows if r["id"] not in existing]
+        known_from_portal = any(r["portal"] == portal for r in existing.values())
+        if ok and portal != "olx" and rows and len(raw) >= max_items and not (len(rows) - len(new)) and known_from_portal:
+            note = "mozliwa luka: wszystkie pobrane oferty byly nowe, warto zwiekszyc max_items"
+        for r in rows:
+            old = existing.get(r["id"])
+            if old:
+                merged = dict(old)
+                merged.update({k: v for k, v in r.items() if v is not None})
+                if old.get("price") is not None and float(old["price"]) != float(r["price"]):
+                    merged["prev_price"] = old["price"]
+                merged["first_seen"] = old["first_seen"]
+            else:
+                merged = dict(r, first_seen=run_started)
+            merged["last_seen"] = run_started
+            touched[r["id"]] = merged
+        run_log.append({"portal": portal, "fetched": len(raw), "new_listings": len(new),
+                        "est_cost_usd": 0 if local_dir else estimate_cost(portal, len(raw)),
+                        "note": note, "ok": ok, "started_at": run_started})
+        print(f"{portal}: fetched {len(raw)}, usable {len(rows)}, new {len(new)}" + (f" | {note}" if note else ""))
+
+    all_listings = dict(existing)
+    all_listings.update(touched)
+    listings = list(all_listings.values())
+
+    locator = Locator(cfg.get("location"))
+    for l in listings:
+        status, label = locator.classify(l)
+        l["location_status"], l["location_label"] = status, label
+        l["reject_reason"] = "parter" if l.get("floor") is not None and l["floor"] <= 0 else None
+
+    assignment = cluster(listings)
+    for l in listings:
+        l["cluster_id"] = assignment[l["id"]]
+
+    changed = []
+    for l in listings:
+        old = existing.get(l["id"])
+        row = listing_row(l)
+        if not old or any(str(old.get(k)) != str(row.get(k)) for k in row):
+            changed.append(row)
+    db.upsert("listings", changed, "id")
+
+    clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000))
+    for c in clusters:
+        c["updated_at"] = run_started
+    db.upsert("clusters", clusters, "cluster_id")
+    db.delete_where("clusters", "updated_at=lt." + run_started.replace("+", "%2B"))
+    if run_log:
+        db.insert("runs", run_log)
+
+    visible = sum(1 for c in clusters if not c["reject_reason"])
+    print(f"saved {len(changed)} listing rows, {len(clusters)} apartments ({visible} visible)")
+    print(f"estimated Apify cost of this run: {sum(r['est_cost_usd'] for r in run_log):.3f} USD")
+
+
+if __name__ == "__main__":
+    main()
