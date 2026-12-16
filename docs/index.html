@@ -149,6 +149,7 @@ async function start() {
 }
 sb.auth.onAuthStateChange((ev, session) => {
   if (ev === 'SIGNED_OUT') { me = null; D = null; renderLogin(); }
+  if (ev === 'SIGNED_IN' && session && !D) { me = session.user; history.replaceState(null, '', location.pathname); loadData(); }
 });
 
 function renderLogin(step = 'email', email = '', msg = '', err = false) {
@@ -158,9 +159,10 @@ function renderLogin(step = 'email', email = '', msg = '', err = false) {
     ${step === 'email' ? `
       <label for="em">Adres e-mail</label>
       <input id="em" type="email" autocomplete="email" required value="${esc(email)}">
-      <button class="primary" type="submit">Wyślij kod</button>`
+      <button class="primary" type="submit">Wyślij link do logowania</button>`
     : `
-      <p class="msg">Kod wysłaliśmy na <b>${esc(email)}</b>. Sprawdź też spam.</p>
+      <p class="msg">Wysłaliśmy link na <b>${esc(email)}</b>. Otwórz go na tym urządzeniu i w tej samej przeglądarce. Sprawdź też spam.</p>
+      <p class="msg">Jeśli mail zawiera kod, możesz wpisać go tutaj:</p>
       <label for="code">Kod z e-maila</label>
       <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" required>
       <button class="primary" type="submit">Zaloguj</button>
@@ -168,15 +170,15 @@ function renderLogin(step = 'email', email = '', msg = '', err = false) {
     <p class="msg ${err ? 'err' : ''}" id="lm">${esc(msg)}</p>
   </form>`;
   const f = document.getElementById('lf');
-  if (step === 'email') document.getElementById('em').focus(); else document.getElementById('code').focus();
+  if (step === 'email') document.getElementById('em').focus();
   document.getElementById('back')?.addEventListener('click', () => renderLogin('email', email));
   f.addEventListener('submit', async e => {
     e.preventDefault();
     const btn = f.querySelector('.primary'); btn.disabled = true;
     if (step === 'email') {
       const em = document.getElementById('em').value.trim().toLowerCase();
-      const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: true } });
-      if (error) return renderLogin('email', em, 'Nie udało się wysłać kodu: ' + error.message, true);
+      const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
+      if (error) return renderLogin('email', em, 'Nie udało się wysłać maila: ' + error.message, true);
       renderLogin('code', em);
     } else {
       const token = document.getElementById('code').value.replace(/\s/g, '');
@@ -188,7 +190,12 @@ function renderLogin(step = 'email', email = '', msg = '', err = false) {
 }
 
 // ---------- data ----------
+let loading = false;
 async function loadData() {
+  if (loading) return; loading = true;
+  try { await loadDataInner(); } finally { loading = false; }
+}
+async function loadDataInner() {
   app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
   const [cl, li, fl, ru] = await Promise.all([
     sb.from('clusters').select('*'),
