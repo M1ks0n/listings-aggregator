@@ -90,6 +90,11 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .lst{display:flex;flex-direction:column;gap:8px}
 .desc{white-space:pre-line;font-size:14px;color:#1F2937}
 .desc.clip{max-height:220px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
+.costs{display:flex;flex-direction:column;gap:8px}
+.cl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:14px;padding:6px 0;border-bottom:1px dashed #E5E7EB}
+.cl small{grid-column:1/-1;color:var(--muted);font-size:12px}
+.cl b{font-weight:600;text-align:right}.cl b.amber{color:#9A4B00}.cl b.green{color:#1D6B3A}
+.cl.total{border-bottom:0;font-size:15px}.cl.total b{font-size:16px}
 .link{background:none;border:0;color:var(--blue);font-weight:600;cursor:pointer;padding:6px 0;min-height:40px;text-align:left}
 /* login */
 .login{max-width:380px;margin:12vh auto;background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:14px}
@@ -197,13 +202,14 @@ async function loadData() {
 }
 async function loadDataInner() {
   app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
-  const [cl, li, fl, ru] = await Promise.all([
+  const [cl, li, fl, ru, co] = await Promise.all([
     sb.from('clusters').select('*'),
     sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title').limit(10000),
     sb.from('flags').select('listing_id,kind'),
     sb.from('runs').select('started_at,ok').order('started_at', { ascending: false }).limit(20),
+    sb.from('listing_details').select('listing_id,costs').not('costs', 'is', null).limit(10000),
   ]);
-  const err = cl.error || li.error || fl.error || ru.error;
+  const err = cl.error || li.error || fl.error || ru.error || co.error;
   if (err) { app.innerHTML = `<p class="empty">Błąd: ${esc(err.message)}</p>`; return; }
   if (!cl.data.length && !li.data.length) {
     app.innerHTML = `<div class="login"><h1>Brak dostępu</h1><p class="msg">Konto ${esc(me.email)} nie jest na liście osób z dostępem.</p><button class="primary" id="so">Wyloguj</button></div>`;
@@ -215,6 +221,7 @@ async function loadDataInner() {
   for (const l of li.data) (byCluster[l.cluster_id] ||= []).push(l);
   const flags = { favorite: new Set(), rejected: new Set() };
   for (const f of fl.data) flags[f.kind]?.add(f.listing_id);
+  const costsBy = Object.fromEntries((co.data || []).map(r => [r.listing_id, r.costs]));
   const apts = cl.data.map(c => {
     const mem = (byCluster[c.cluster_id] || []).sort((a, b) => (b.is_private - a.is_private) || (a.id === c.lead_listing_id ? -1 : b.id === c.lead_listing_id ? 1 : 0));
     const lastStart = lastRun ? new Date(lastRun).getTime() : Infinity;
@@ -222,6 +229,7 @@ async function loadDataInner() {
     const firstSeen = mem.reduce((t, m) => Math.min(t, new Date(m.first_seen).getTime()), Infinity);
     return {
       ...c, mem, priv: mem.some(m => m.is_private),
+      costs: (mem.find(m => costsBy[m.id]) || {}).id ? costsBy[mem.find(m => costsBy[m.id]).id] : null,
       undated: !c.posted_at,
       dayKey: localDay(c.posted_at || c.first_seen),
       isNewFlat: newMem.length > 0 && firstSeen >= lastStart - 1000,
@@ -326,8 +334,29 @@ function tagsOf(a) {
   t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
   if (a.market === 'pierwotny') t.push(['Rynek pierwotny', '']);
   if (a.mem.length > 1) t.push([a.mem.length + ' ogłoszenia', 'green']);
+  if (a.costs?.commission?.status === 'do_zaplaty') t.push(['Prowizja', 'amber']);
+  if (['obowiazkowa_doplata'].includes(a.costs?.parking?.status) || ['obowiazkowa_doplata'].includes(a.costs?.storage?.status)) t.push(['Obowiązkowe dopłaty', 'amber']);
   return t.map(([l, c]) => `<span class="tag ${c}">${esc(l)}</span>`).join('');
 }
+const ST = { w_cenie: 'w cenie', obowiazkowa_doplata: 'obowiązkowa dopłata', opcjonalna_doplata: 'można dokupić', brak: 'brak', nie_wiadomo: 'brak informacji' };
+const KIND = { komorka: 'Komórka lokatorska', piwnica: 'Piwnica', garaz: 'Miejsce w garażu', miejsce_postojowe: 'Miejsce postojowe', parking_dla_mieszkancow: 'Parking tylko dla mieszkańców' };
+function costLines(c, price) {
+  if (!c) return [];
+  const L = [], q = x => x ? ` <small>„${esc(x)}”</small>` : '';
+  const com = c.commission || {};
+  L.push(['Prowizja', com.status === 'brak' ? 'bez prowizji' : com.status === 'do_zaplaty'
+    ? 'do zapłaty' + (com.amount_pln ? ' ' + zl(com.amount_pln) : com.percent ? ` ${String(com.percent).replace('.', ',')}% (ok. ${zl(price * com.percent / 100)})` : ', kwota nieznana')
+    : 'brak informacji', q(com.quote), com.status === 'do_zaplaty' ? 'amber' : com.status === 'brak' ? 'green' : '']);
+  for (const [key, def] of [['storage', 'Komórka / piwnica'], ['parking', 'Miejsce postojowe']]) {
+    const it = c[key] || {};
+    const paid = it.status === 'obowiazkowa_doplata' || it.status === 'opcjonalna_doplata';
+    L.push([KIND[it.kind] || def, (ST[it.status] || 'brak informacji') + (paid ? (it.price_pln ? ' +' + zl(it.price_pln) : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
+  }
+  if (c.public_parking) L.push(['Parking ogólnodostępny', esc(c.public_parking) + ' (nie jest przypisany do mieszkania)', '', '']);
+  for (const o of c.other || []) L.push([esc(o.label), (o.required ? 'obowiązkowo' : 'opcjonalnie') + (o.price_pln ? ' +' + zl(o.price_pln) : ''), q(o.quote), o.required ? 'amber' : '']);
+  return L;
+}
+const grossTxt = a => a.costs && a.costs.gross_pln && a.costs.gross_pln > a.price ? 'Z dodatkami: ' + zl(a.costs.gross_pln) + (a.costs.gross_incomplete ? ' + nieznane kwoty' : '') : '';
 const newTxt = a => a.isNewFlat ? 'Nowe mieszkanie' : 'Nowe ogłoszenie: ' + a.newPortals.map(p => PORTAL[p]).join(', ');
 const streetOf = a => a.mem.find(m => m.street)?.street || 'Ulica nie podana';
 
@@ -338,7 +367,7 @@ function card(a) {
   return `<button class="card ${a.isNew ? 'new' : ''}" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
     <div class="ph">${img ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(img)}" alt="">` : ''}${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}</div>
     <div class="body">
-      <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div></div>
+      <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div>${grossTxt(a) ? `<div class="ppm" style="color:var(--ink);font-weight:600">${grossTxt(a)}</div>` : ''}</div>
       <span class="who ${lead.is_private ? 'priv' : ''}">${lead.is_private ? 'Prywatne' : 'Agencja'}</span></div>
       <div class="meta">${[String(a.area).replace('.', ',') + ' m²', rooms(a.rooms), floorTxt(a.floor, a.total_floors)].filter(Boolean).join(' · ')}</div>
       <div class="loc"><b>${esc(a.location_label || 'Dzielnica nieznana')}</b><span>${esc(streetOf(a))}</span></div>
@@ -358,7 +387,7 @@ async function openDetail(id) {
     const best = descs.sort((x, y) => (a.mem.findIndex(m => m.id === x.listing_id)) - (a.mem.findIndex(m => m.id === y.listing_id)))[0];
     const rent = det.find(d => d.rent)?.rent;
     const feats = [...new Set(det.flatMap(d => d.features || []))].filter(f => !/advertiser_type|build_year/.test(f)).slice(0, 40);
-    const costs = det.find(d => d.costs)?.costs;
+    const costs = a.costs || det.find(d => d.costs)?.costs;
     const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
     box.innerHTML = `
     <div class="scrim" data-act="close"></div>
@@ -375,7 +404,10 @@ async function openDetail(id) {
         <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${det === null ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
       <div class="sec">
         <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²</div></div><span class="who ${a.mem[0]?.is_private ? 'priv' : ''}">${a.mem[0]?.is_private ? 'Prywatne' : 'Agencja'}</span></div>
-        ${costs ? `<div class="kv">${Object.entries(costs).map(([k, v]) => `<div><span>${esc(k)}</span>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</div>`).join('')}</div>` : `<p class="msg" style="margin:0">Koszty dodatkowe (prowizja, komórka, miejsce postojowe) pojawią się tu po włączeniu ich odczytu z opisu.</p>`}
+        ${costs ? `<div class="costs">${costLines(costs, a.price).map(([k, v, qt, cls]) => `<div class="cl"><span>${k}</span><b class="${cls}">${v}</b>${qt}</div>`).join('')}
+          ${costs.gross_pln ? `<div class="cl total"><span>Cena przy kupnie wszystkiego</span><b>${zl(costs.gross_pln)}${costs.gross_incomplete ? ' + nieznane kwoty' : ''}</b></div>` : ''}
+          <p class="msg" style="margin:0">Odczytane automatycznie z opisu ogłoszenia. Sprawdź w ogłoszeniu przed decyzją.</p></div>`
+        : `<p class="msg" style="margin:0">Koszty dodatkowe nie zostały jeszcze odczytane z opisu tego ogłoszenia.</p>`}
       </div>
       <div class="sec">
         <div class="kv">
