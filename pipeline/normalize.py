@@ -154,6 +154,65 @@ def from_nol(r):
     return d
 
 
+def _text(html):
+    """Plain text from an HTML description, keeping paragraph and line breaks."""
+    if not html:
+        return None
+    t = re.sub(r"(?i)<br\s*/?>|</p>|</li>|</h\d>", "\n", str(html))
+    t = re.sub(r"<[^>]+>", " ", t)
+    t = t.replace("&nbsp;", " ").replace("&amp;", "&").replace("&quot;", '"').replace("&#39;", "'")
+    t = re.sub(r"[ \t\xa0]+", " ", t)
+    t = re.sub(r"\s*\n\s*", "\n", t)
+    return t.strip()[:20000] or None
+
+
+def _imgs(xs):
+    out = []
+    for x in xs or []:
+        u = x if isinstance(x, str) else (x or {}).get("url")
+        if u and u not in out:
+            out.append(u)
+    return out[:60]
+
+
+def _list(*xs):
+    out = []
+    for x in xs:
+        if isinstance(x, list):
+            out += [str(v) if not isinstance(v, dict) else (str(v.get("label", "")) + ": " + str(v.get("value", ""))).strip(": ") for v in x]
+        elif isinstance(x, dict):
+            out += [f"{k}: {v}" for k, v in x.items()]
+        elif x:
+            out.append(str(x))
+    return [v for v in out if v][:80]
+
+
+def details_of(portal, r):
+    """Description, photos and loose features for the details table (not used for matching)."""
+    if portal == "olx":
+        p = r.get("params") or {k.split(".", 1)[1]: v for k, v in r.items() if k.startswith("params.")}
+        return {"description": _text(r.get("description")), "images": _imgs(r.get("photos")),
+                "features": _list(p), "rent": None}
+    if portal == "otodom":
+        feats = _list(r.get("features"), r.get("additionalFeatures"),
+                      *(f"{k}: {r[k]}" for k in ("parkingType", "condition", "ownershipType") if r.get(k)))
+        return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
+                "features": feats, "rent": num(r.get("rentPrice"))}
+    if portal == "gratka":
+        return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
+                "features": _list(r.get("tags"), r.get("equipments"), r.get("facilities")), "rent": None}
+    if portal == "adresowo":
+        return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
+                "features": _list(r.get("features"), r.get("equipment"), r.get("attributes"),
+                                  ("dodatkowe opłaty: " + str(r["extraCharges"])) if r.get("extraCharges") else None),
+                "rent": None}
+    if portal == "nol":
+        return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
+                "features": _list(r.get("amenities"), r.get("additionalProperties"),
+                                  *(k for k in ("hasGarage", "hasParking") if r.get(k))), "rent": None}
+    return {}
+
+
 NORMALIZERS = {"otodom": from_otodom, "gratka": from_gratka, "olx": from_olx,
                "adresowo": from_adresowo, "nol": from_nol}
 
@@ -166,5 +225,9 @@ def normalize(portal, rows):
         except (KeyError, TypeError, ValueError):
             continue
         if d.get("price") and d.get("area"):
+            try:
+                d["_details"] = details_of(portal, r)
+            except (KeyError, TypeError, ValueError):
+                d["_details"] = {}
             out.append(d)
     return out

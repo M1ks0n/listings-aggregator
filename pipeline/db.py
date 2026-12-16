@@ -54,5 +54,11 @@ class Supabase:
         return rows[0]["started_at"] if rows else None
 
 
+def details_row(d, now):
+    det = d.get("_details") or {}
+    return {"listing_id": d["id"], "description": det.get("description"), "images": det.get("images") or [],
+            "features": det.get("features") or [], "rent": det.get("rent"), "updated_at": now}
+
+
 def listing_row(d):
     return {k: d.get(k) for k in LISTING_COLUMNS}

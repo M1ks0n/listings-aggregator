@@ -8,6 +8,9 @@ Environment:
   MAX_ITEMS_OVERRIDE    optional, one number for every portal (first fill, manual runs)
   PORTALS               optional, comma separated subset of portals to fetch
   LOCAL_INPUT_DIR       optional, read <portal>.json files instead of calling Apify (tests)
+
+Catch-up: when every listing a portal returned was new (so more new ones were probably
+left out), the same run fetches that portal once more with "catchup_items" (default 40).
 """
 import datetime as dt
 import json
@@ -17,7 +20,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from db import Supabase, listing_row  # noqa: E402
+from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
@@ -43,7 +46,7 @@ def main():
     existing = {r["id"]: r for r in db.select_all("listings")}
     print(f"listings in database: {len(existing)}")
 
-    run_log, touched = [], {}
+    run_log, touched, details = [], {}, []
     for portal, pcfg in cfg["portals"].items():
         if only and portal not in only or not pcfg.get("enabled", True):
             continue
@@ -62,8 +65,27 @@ def main():
         rows = normalize(portal, raw)
         new = [r for r in rows if r["id"] not in existing]
         known_from_portal = any(r["portal"] == portal for r in existing.values())
-        if ok and portal != "olx" and rows and len(raw) >= max_items and not (len(rows) - len(new)) and known_from_portal:
-            note = "mozliwa luka: wszystkie pobrane oferty byly nowe, warto zwiekszyc max_items"
+        fetched, cost = len(raw), (0 if local_dir else estimate_cost(portal, len(raw)))
+
+        def all_new():
+            return (ok and portal != "olx" and rows and len(raw) >= max_items
+                    and not (len(rows) - len(new)) and known_from_portal)
+
+        catchup = pcfg.get("catchup_items", 40)
+        if all_new() and not local_dir and not override and catchup > max_items:
+            try:
+                inp = actor_input(portal, pcfg, catchup)
+                raw = run_actor(token, pcfg["actor"], inp, round(estimate_cost(portal, catchup) * 1.5, 3))
+                rows = normalize(portal, raw)
+                new = [r for r in rows if r["id"] not in existing]
+                fetched, cost = fetched + len(raw), cost + estimate_cost(portal, len(raw))
+                note = f"dobrano: wszystkie {max_items} byly nowe, pobrano ponownie {len(raw)}"
+                max_items = catchup
+            except Exception as e:
+                note = f"dobieranie nieudane: {type(e).__name__}: {str(e)[:150]}"
+        if all_new():
+            note = ((note + "; nadal ") if note and note.startswith("dobrano") else "") + \
+                "mozliwa luka: wszystkie pobrane oferty byly nowe, warto zwiekszyc max_items lub catchup_items"
         for r in rows:
             old = existing.get(r["id"])
             if old:
@@ -76,10 +98,11 @@ def main():
                 merged = dict(r, first_seen=run_started)
             merged["last_seen"] = run_started
             touched[r["id"]] = merged
-        run_log.append({"portal": portal, "fetched": len(raw), "new_listings": len(new),
-                        "est_cost_usd": 0 if local_dir else estimate_cost(portal, len(raw)),
+        details += [details_row(r, run_started) for r in rows]
+        run_log.append({"portal": portal, "fetched": fetched, "new_listings": len(new),
+                        "est_cost_usd": round(cost, 4),
                         "note": note, "ok": ok, "started_at": run_started})
-        print(f"{portal}: fetched {len(raw)}, usable {len(rows)}, new {len(new)}" + (f" | {note}" if note else ""))
+        print(f"{portal}: fetched {fetched}, usable {len(rows)}, new {len(new)}" + (f" | {note}" if note else ""))
 
     all_listings = dict(existing)
     all_listings.update(touched)
@@ -102,6 +125,7 @@ def main():
         if not old or any(str(old.get(k)) != str(row.get(k)) for k in row):
             changed.append(row)
     db.upsert("listings", changed, "id")
+    db.upsert("listing_details", list({d["listing_id"]: d for d in details}.values()), "listing_id", batch=100)
 
     clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000))
     for c in clusters:
