@@ -43,7 +43,9 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .day h2{margin:0;font-size:18px}
 .day span{color:var(--muted);font-size:13px}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px;align-items:start}
-.card{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;text-align:left;padding:0;width:100%}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column}
+.card-main{display:flex;flex-direction:column;cursor:pointer;text-align:left;padding:0;width:100%;border:0;background:none}
+.acts{display:flex;gap:8px;padding:0 16px 14px}.acts .icon-btn{flex:1}
 .card.new{border:2px solid var(--blue);box-shadow:0 4px 14px rgba(29,78,216,.12)}
 .card .ph{position:relative;aspect-ratio:16/10;background:#E5E7EB}
 .card .ph img{width:100%;height:100%;object-fit:cover;display:block}
@@ -364,7 +366,8 @@ function card(a) {
   const lead = a.mem[0] || {};
   const d = new Date(a.posted_at || a.first_seen);
   const img = a.image_url || a.mem.find(m => m.image_url)?.image_url;
-  return `<button class="card ${a.isNew ? 'new' : ''}" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
+  const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
+  return `<article class="card ${a.isNew ? 'new' : ''}"><button class="card-main" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
     <div class="ph">${img ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(img)}" alt="">` : ''}${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}</div>
     <div class="body">
       <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div>${grossTxt(a) ? `<div class="ppm" style="color:var(--ink);font-weight:600">${grossTxt(a)}</div>` : ''}</div>
@@ -373,7 +376,11 @@ function card(a) {
       <div class="loc"><b>${esc(a.location_label || 'Dzielnica nieznana')}</b><span>${esc(streetOf(a))}</span></div>
       <div class="tags">${tagsOf(a)}</div>
       <div class="foot"><span>${[...new Set(a.mem.map(m => PORTAL[m.portal]))].join(', ')}</span><span>${a.undated ? 'Na liście od ' : 'Dodane '}${d.getDate()}.${String(d.getMonth() + 1).padStart(2, '0')}</span></div>
-    </div></button>`;
+    </div></button>
+    <div class="acts">
+      <button class="icon-btn ${fav ? 'fav' : ''}" data-flag="favorite" data-id="${esc(a.cluster_id)}" aria-pressed="${fav}">${fav ? '★ Ulubione' : '☆ Do ulubionych'}</button>
+      <button class="icon-btn ${rej ? 'rej' : ''}" data-flag="rejected" data-id="${esc(a.cluster_id)}" aria-pressed="${rej}">${rej ? 'Przywróć' : '✕ Odrzuć'}</button>
+    </div></article>`;
 }
 
 // ---------- detail ----------
@@ -381,6 +388,7 @@ async function openDetail(id) {
   const a = D.apts.find(x => x.cluster_id === id); if (!a) return;
   const box = document.getElementById('detail');
   const draw = (det) => {
+    const loadingDet = det === null; det = det || [];
     const imgs = []; for (const d of det) for (const u of d.images || []) if (!imgs.includes(u)) imgs.push(u);
     if (!imgs.length) { const i = a.image_url || a.mem.find(m => m.image_url)?.image_url; if (i) imgs.push(i); }
     const descs = det.filter(d => d.description);
@@ -401,7 +409,7 @@ async function openDetail(id) {
       </div>
       ${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}">`).join('')}</div>
         ${imgs.length > 1 ? `<button class="nav prev" data-act="prev" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-act="next" aria-label="Następne zdjęcie">›</button>` : ''}
-        <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${det === null ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
+        <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${loadingDet ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
       <div class="sec">
         <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²</div></div><span class="who ${a.mem[0]?.is_private ? 'priv' : ''}">${a.mem[0]?.is_private ? 'Prywatne' : 'Agencja'}</span></div>
         ${costs ? `<div class="costs">${costLines(costs, a.price).map(([k, v, qt, cls]) => `<div class="cl"><span>${k}</span><b class="${cls}">${v}</b>${qt}</div>`).join('')}
@@ -446,7 +454,12 @@ function closeDetail() { document.getElementById('detail').innerHTML = ''; docum
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail(); });
 
 // ---------- events ----------
-app.addEventListener('click', e => {
+app.addEventListener('click', async e => {
+  const fl = e.target.closest('[data-flag]');
+  if (fl && !e.target.closest('#detail')) {
+    const a = D.apts.find(x => x.cluster_id === fl.dataset.id); if (!a) return;
+    fl.disabled = true; await toggleFlag(a, fl.dataset.flag); return render();
+  }
   const open = e.target.closest('[data-open]'); if (open) return openDetail(open.dataset.open);
   const act = e.target.closest('[data-act]')?.dataset.act; if (!act || e.target.closest('#detail')) return;
   const [k, v] = act.split(':');
