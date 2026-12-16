@@ -1,0 +1,431 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Mieszkania Kraków</title>
+<meta name="theme-color" content="#16181D">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Mieszkania">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=Space+Grotesk:wght@500;600;700&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#16181D;--muted:#4B5563;--line:#E1E5EA;--bg:#F3F4F6;--blue:#1D4ED8;--orange-bg:#FFF1E6;--orange:#8A3B06}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.4 Inter,system-ui,sans-serif}
+button,input{font:inherit;color:inherit}
+a{color:var(--blue)}
+.wrap{max-width:1280px;margin:0 auto;padding:0 20px}
+h1,h2,h3,.num{font-family:'Space Grotesk',Inter,sans-serif}
+header.top{background:var(--ink);color:#fff;padding-top:env(safe-area-inset-top)}
+header.top .wrap{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:flex-end;justify-content:space-between;padding-top:22px;padding-bottom:20px}
+header.top h1{margin:0;font-size:28px}
+header.top p{margin:4px 0 0;color:#C9CED6;font-size:13px}
+.stats{display:flex;gap:24px;flex-wrap:wrap}
+.stat{display:flex;flex-direction:column}
+.stat .num{font-size:24px;font-weight:600}
+.stat span:last-child{font-size:12px;color:#C9CED6}
+.stat.fresh .num{color:#8DB4FF}
+.out{background:none;border:1px solid #4B5563;color:#C9CED6;border-radius:8px;padding:6px 10px;font-size:12px;cursor:pointer}
+.bar{background:#fff;border-bottom:1px solid var(--line)}
+.bar .wrap{padding-top:12px;padding-bottom:12px;display:flex;flex-direction:column;gap:10px}
+.row{display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.row>b{font-size:11px;font-weight:600;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;min-width:92px}
+.chip{min-height:40px;padding:0 14px;border-radius:999px;border:1px solid #CBD2DC;background:#fff;cursor:pointer;font-size:14px;font-weight:500;white-space:nowrap}
+.chip:hover{border-color:#6B7280}
+.chip[aria-pressed=true]{background:var(--ink);border-color:var(--ink);color:#fff}
+:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+main.wrap{padding-top:18px;padding-bottom:60px}
+.result{margin:0 0 8px;color:var(--muted);font-size:14px}
+.day{display:flex;align-items:baseline;gap:10px;margin:22px 0 12px;padding-bottom:8px;border-bottom:1px solid #DDE1E7}
+.day h2{margin:0;font-size:18px}
+.day span{color:var(--muted);font-size:13px}
+.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(310px,1fr));gap:16px;align-items:start}
+.card{background:#fff;border:1px solid var(--line);border-radius:14px;overflow:hidden;display:flex;flex-direction:column;cursor:pointer;text-align:left;padding:0;width:100%}
+.card.new{border:2px solid var(--blue);box-shadow:0 4px 14px rgba(29,78,216,.12)}
+.card .ph{position:relative;aspect-ratio:16/10;background:#E5E7EB}
+.card .ph img{width:100%;height:100%;object-fit:cover;display:block}
+.card .ph .badge{position:absolute;left:10px;top:10px}
+.card .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px}
+.badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#fff;background:var(--blue);padding:4px 8px;border-radius:6px}
+.top-line{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
+.price{font-family:'Space Grotesk',Inter,sans-serif;font-size:22px;font-weight:600}
+.ppm{font-size:13px;color:var(--muted)}
+.who{font-size:12px;font-weight:600;padding:5px 10px;border-radius:999px;white-space:nowrap;background:#EEF0F3;color:#374151}
+.who.priv{background:var(--orange-bg);color:var(--orange)}
+.meta{font-weight:500}
+.loc b{display:block;font-size:14px}
+.loc span{font-size:13px;color:var(--muted)}
+.tags{display:flex;flex-wrap:wrap;gap:6px}
+.tag{font-size:12px;font-weight:500;padding:4px 8px;border-radius:6px;background:#EEF0F3;color:#374151}
+.tag.red{background:#FDE8E8;color:#9B1C1C}.tag.amber{background:#FEF3C7;color:#7A4B00}.tag.blue{background:#E0EBFF;color:#1E3A8A}.tag.green{background:#E7F5EC;color:#1D6B3A}.tag.star{background:#FFF1E6;color:#8A3B06}
+.foot{display:flex;justify-content:space-between;font-size:12px;color:#6B7280;padding-top:8px;border-top:1px solid #EEF0F3}
+.more{display:flex;justify-content:center;margin-top:20px}
+.empty{text-align:center;color:var(--muted);padding:48px 0}
+/* detail panel */
+.scrim{position:fixed;inset:0;background:rgba(17,24,39,.45);z-index:20}
+.panel{position:fixed;top:0;right:0;bottom:0;width:min(640px,100%);background:#fff;z-index:21;overflow-y:auto;box-shadow:-8px 0 30px rgba(0,0,0,.15);padding-bottom:calc(24px + env(safe-area-inset-bottom))}
+.panel .head{position:sticky;top:0;background:#fff;display:flex;justify-content:space-between;align-items:center;gap:8px;padding:calc(10px + env(safe-area-inset-top)) 16px 10px;border-bottom:1px solid var(--line);z-index:2}
+.panel .sec{padding:16px 20px;border-bottom:1px solid #EEF0F3;display:flex;flex-direction:column;gap:10px}
+.panel h3{margin:0;font-size:15px}
+.icon-btn{min-width:44px;min-height:44px;border-radius:10px;border:1px solid var(--line);background:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:0 12px;font-size:14px;font-weight:500}
+.icon-btn.fav{background:var(--orange-bg);border-color:#E8853A;color:var(--orange)}
+.icon-btn.rej{background:#EEF0F3;border-color:#9AA3AF}
+.gal{position:relative;background:#111}
+.gal .track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
+.gal .track::-webkit-scrollbar{display:none}
+.gal img{flex:0 0 100%;width:100%;aspect-ratio:4/3;object-fit:contain;scroll-snap-align:center;background:#111}
+.gal .nav{position:absolute;top:50%;transform:translateY(-50%);width:44px;height:44px;border-radius:50%;border:0;background:rgba(255,255,255,.9);cursor:pointer;font-size:20px}
+.gal .prev{left:10px}.gal .next{right:10px}
+.gal .count{position:absolute;right:10px;bottom:10px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:4px 8px;border-radius:6px}
+.noimg{padding:32px 20px;color:var(--muted);background:#F3F4F6;text-align:center}
+.kv{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px 16px;font-size:14px}
+.kv div span{display:block;color:var(--muted);font-size:12px}
+.lst a{display:flex;justify-content:space-between;gap:10px;padding:10px 12px;border:1px solid var(--line);border-radius:10px;text-decoration:none;color:var(--ink)}
+.lst a:hover{border-color:#6B7280}
+.lst a b{color:var(--blue)}
+.lst a small{color:var(--muted)}
+.lst{display:flex;flex-direction:column;gap:8px}
+.desc{white-space:pre-line;font-size:14px;color:#1F2937}
+.desc.clip{max-height:220px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
+.link{background:none;border:0;color:var(--blue);font-weight:600;cursor:pointer;padding:6px 0;min-height:40px;text-align:left}
+/* login */
+.login{max-width:380px;margin:12vh auto;background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:14px}
+.login h1{margin:0;font-size:24px}
+.login label{font-size:13px;font-weight:600;color:var(--muted)}
+.login input{width:100%;min-height:46px;border:1px solid #CBD2DC;border-radius:10px;padding:0 12px;font-size:16px}
+.primary{min-height:46px;border-radius:10px;border:0;background:var(--ink);color:#fff;font-weight:600;cursor:pointer}
+.primary:disabled{opacity:.6}
+.msg{font-size:13px;color:var(--muted)}
+.msg.err{color:#9B1C1C}
+[hidden]{display:none!important}
+@media (max-width:640px){.wrap{padding:0 14px}.row>b{min-width:100%}.kv{grid-template-columns:1fr 1fr}}
+</style>
+</head>
+<body>
+<div id="app"><p class="empty">Ładowanie…</p></div>
+<script type="module">
+import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
+
+const SUPABASE_URL = 'https://slyzxpvpopiuymykubta.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_kRbbTa0v1WvABJ-hhqwslg_G8U26o_x'; // public key; data is guarded by RLS
+const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
+
+const PORTAL = { otodom: 'Otodom', olx: 'OLX', adresowo: 'Adresowo', nol: 'Nieruchomosci-online', gratka: 'Gratka' };
+const REASON = { 'parter': 'Parter', 'poza obszarem': 'Poza obszarem', 'podejrzana cena za m2': 'Podejrzana cena za m²' };
+const MONTHS = ['stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia'];
+const app = document.getElementById('app');
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const zl = n => n == null ? '' : Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' zł';
+const plural = n => n === 1 ? '1 mieszkanie' : n + ((n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? ' mieszkania' : ' mieszkań');
+const rooms = n => !n ? '' : n + (n === 1 ? ' pokój' : n < 5 ? ' pokoje' : ' pokoi');
+const floorTxt = (f, t) => f == null ? 'piętro nieznane' : (f <= 0 ? 'parter' : f + '. piętro') + (t ? ' z ' + t : '');
+const localDay = iso => { const d = new Date(iso); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
+const dayLabel = key => {
+  const [y, m, d] = key.split('-').map(Number), txt = d + ' ' + MONTHS[m - 1];
+  const diff = Math.round((new Date(localDay(new Date())) - new Date(key)) / 864e5);
+  return diff === 0 ? 'Dziś, ' + txt : diff === 1 ? 'Wczoraj, ' + txt : txt;
+};
+const hhmm = iso => { const d = new Date(iso); return d.getDate() + '.' + String(d.getMonth() + 1).padStart(2, '0') + ', ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+
+let S = loadPrefs();
+let D = null; // data
+let me = null;
+
+function loadPrefs() {
+  const base = { view: 'all', year: 'all', onlyPriv: false, hidePrimary: false, hidden: false, sort: 'new', limit: 30 };
+  try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30 }); } catch { return base; }
+}
+function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify(S)); } catch {} }
+
+// ---------- auth ----------
+async function start() {
+  const { data } = await sb.auth.getSession();
+  me = data.session?.user || null;
+  if (!me) return renderLogin();
+  await loadData();
+}
+sb.auth.onAuthStateChange((ev, session) => {
+  if (ev === 'SIGNED_OUT') { me = null; D = null; renderLogin(); }
+});
+
+function renderLogin(step = 'email', email = '', msg = '', err = false) {
+  app.innerHTML = `
+  <form class="login" id="lf">
+    <h1>Mieszkania Kraków</h1>
+    ${step === 'email' ? `
+      <label for="em">Adres e-mail</label>
+      <input id="em" type="email" autocomplete="email" required value="${esc(email)}">
+      <button class="primary" type="submit">Wyślij kod</button>`
+    : `
+      <p class="msg">Kod wysłaliśmy na <b>${esc(email)}</b>. Sprawdź też spam.</p>
+      <label for="code">Kod z e-maila</label>
+      <input id="code" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]*" required>
+      <button class="primary" type="submit">Zaloguj</button>
+      <button class="link" type="button" id="back">Wpisz inny adres</button>`}
+    <p class="msg ${err ? 'err' : ''}" id="lm">${esc(msg)}</p>
+  </form>`;
+  const f = document.getElementById('lf');
+  if (step === 'email') document.getElementById('em').focus(); else document.getElementById('code').focus();
+  document.getElementById('back')?.addEventListener('click', () => renderLogin('email', email));
+  f.addEventListener('submit', async e => {
+    e.preventDefault();
+    const btn = f.querySelector('.primary'); btn.disabled = true;
+    if (step === 'email') {
+      const em = document.getElementById('em').value.trim().toLowerCase();
+      const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: true } });
+      if (error) return renderLogin('email', em, 'Nie udało się wysłać kodu: ' + error.message, true);
+      renderLogin('code', em);
+    } else {
+      const token = document.getElementById('code').value.replace(/\s/g, '');
+      const { data, error } = await sb.auth.verifyOtp({ email, token, type: 'email' });
+      if (error) return renderLogin('code', email, 'Kod nie pasuje albo wygasł. Spróbuj jeszcze raz.', true);
+      me = data.user; await loadData();
+    }
+  });
+}
+
+// ---------- data ----------
+async function loadData() {
+  app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
+  const [cl, li, fl, ru] = await Promise.all([
+    sb.from('clusters').select('*'),
+    sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title').limit(10000),
+    sb.from('flags').select('listing_id,kind'),
+    sb.from('runs').select('started_at,ok').order('started_at', { ascending: false }).limit(20),
+  ]);
+  const err = cl.error || li.error || fl.error || ru.error;
+  if (err) { app.innerHTML = `<p class="empty">Błąd: ${esc(err.message)}</p>`; return; }
+  if (!cl.data.length && !li.data.length) {
+    app.innerHTML = `<div class="login"><h1>Brak dostępu</h1><p class="msg">Konto ${esc(me.email)} nie jest na liście osób z dostępem.</p><button class="primary" id="so">Wyloguj</button></div>`;
+    document.getElementById('so').onclick = () => sb.auth.signOut();
+    return;
+  }
+  const lastRun = (ru.data.find(r => r.ok) || {}).started_at || null;
+  const byCluster = {};
+  for (const l of li.data) (byCluster[l.cluster_id] ||= []).push(l);
+  const flags = { favorite: new Set(), rejected: new Set() };
+  for (const f of fl.data) flags[f.kind]?.add(f.listing_id);
+  const apts = cl.data.map(c => {
+    const mem = (byCluster[c.cluster_id] || []).sort((a, b) => (b.is_private - a.is_private) || (a.id === c.lead_listing_id ? -1 : b.id === c.lead_listing_id ? 1 : 0));
+    const lastStart = lastRun ? new Date(lastRun).getTime() : Infinity;
+    const newMem = mem.filter(m => new Date(m.first_seen).getTime() >= lastStart - 1000);
+    const firstSeen = mem.reduce((t, m) => Math.min(t, new Date(m.first_seen).getTime()), Infinity);
+    return {
+      ...c, mem, priv: mem.some(m => m.is_private),
+      undated: !c.posted_at,
+      dayKey: localDay(c.posted_at || c.first_seen),
+      isNewFlat: newMem.length > 0 && firstSeen >= lastStart - 1000,
+      newPortals: [...new Set(newMem.map(m => m.portal))],
+    };
+  });
+  apts.forEach(a => { a.isNew = a.newPortals.length > 0; });
+  D = { apts, flags, lastRun };
+  render();
+}
+
+const isFlag = (a, kind) => a.mem.some(m => D.flags[kind].has(m.id));
+async function toggleFlag(a, kind) {
+  const on = isFlag(a, kind);
+  const ids = a.mem.map(m => m.id);
+  if (on) {
+    const { error } = await sb.from('flags').delete().eq('kind', kind).in('listing_id', ids);
+    if (error) return alertMsg(error.message);
+    ids.forEach(id => D.flags[kind].delete(id));
+  } else {
+    const lead = a.mem[0].id;
+    const { error } = await sb.from('flags').insert({ listing_id: lead, kind });
+    if (error) return alertMsg(error.message);
+    D.flags[kind].add(lead);
+    if (kind === 'favorite' && isFlag(a, 'rejected')) return toggleFlag(a, 'rejected');
+    if (kind === 'rejected' && isFlag(a, 'favorite')) return toggleFlag(a, 'favorite');
+  }
+}
+function alertMsg(m) { const p = document.createElement('div'); p.className = 'empty'; p.textContent = 'Nie udało się zapisać: ' + m; document.body.prepend(p); setTimeout(() => p.remove(), 4000); }
+
+// ---------- list ----------
+function filtered() {
+  let list = D.apts.filter(a => {
+    const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
+    if (S.view === 'fav') return fav;
+    if (S.view === 'rej') return rej;
+    if (rej) return false;
+    if (S.hidden ? !a.reject_reason : !!a.reject_reason) return false;
+    if (S.year === '1995' && a.year_tag !== '1995+') return false;
+    if (S.year === 'old' && a.year_tag !== 'starsze') return false;
+    if (S.year === 'unk' && a.year_tag !== 'rok nieznany') return false;
+    if (S.onlyPriv && !a.priv) return false;
+    if (S.hidePrimary && a.market === 'pierwotny') return false;
+    return true;
+  });
+  const ppm = a => a.price / a.area;
+  list.sort((x, y) => {
+    if (S.sort === 'price') return x.price - y.price;
+    if (S.sort === 'ppm') return ppm(x) - ppm(y);
+    if (x.dayKey !== y.dayKey) return x.dayKey < y.dayKey ? 1 : -1;
+    if (x.isNew !== y.isNew) return x.isNew ? -1 : 1;
+    if (x.undated !== y.undated) return x.undated ? 1 : -1;
+    return (y.posted_at || y.first_seen) > (x.posted_at || x.first_seen) ? 1 : -1;
+  });
+  return list;
+}
+
+const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data-act="${act}">${esc(label)}</button>`;
+
+function render() {
+  const list = filtered();
+  const visible = D.apts.filter(a => !a.reject_reason && !isFlag(a, 'rejected'));
+  const hiddenN = D.apts.filter(a => a.reject_reason).length;
+  const favN = D.apts.filter(a => isFlag(a, 'favorite')).length, rejN = D.apts.filter(a => isFlag(a, 'rejected')).length;
+  const shown = list.slice(0, S.limit);
+  let groups = [];
+  if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
+  else groups = [{ key: null, items: shown }];
+  const allNone = !S.onlyPriv && !S.hidePrimary && !S.hidden;
+  app.innerHTML = `
+  <header class="top"><div class="wrap">
+    <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="logout">Wyloguj</button></p></div>
+    <div class="stats">
+      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}</span></div>
+      <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
+      <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
+      <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
+    </div>
+  </div></header>
+  <div class="bar"><div class="wrap">
+    <div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
+    <div class="row"><b>Rok budowy</b>${chip('Każdy', S.year === 'all', 'year:all')}${chip('1995+', S.year === '1995', 'year:1995')}${chip('Starsze', S.year === 'old', 'year:old')}${chip('Rok nieznany', S.year === 'unk', 'year:unk')}</div>
+    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Bez rynku pierwotnego', S.hidePrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>
+    <div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>
+  </div></div>
+  <main class="wrap">
+    <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena)' : ''}</p>
+    ${list.length ? '' : '<p class="empty">Brak mieszkań dla tych filtrów.</p>'}
+    ${groups.map(g => `
+      ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
+      <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
+    ${list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
+  </main>
+  <div id="detail"></div>`;
+}
+
+function tagsOf(a) {
+  const t = [];
+  if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
+  if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
+  if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
+  t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
+  if (a.market === 'pierwotny') t.push(['Rynek pierwotny', '']);
+  if (a.mem.length > 1) t.push([a.mem.length + ' ogłoszenia', 'green']);
+  return t.map(([l, c]) => `<span class="tag ${c}">${esc(l)}</span>`).join('');
+}
+const newTxt = a => a.isNewFlat ? 'Nowe mieszkanie' : 'Nowe ogłoszenie: ' + a.newPortals.map(p => PORTAL[p]).join(', ');
+const streetOf = a => a.mem.find(m => m.street)?.street || 'Ulica nie podana';
+
+function card(a) {
+  const lead = a.mem[0] || {};
+  const d = new Date(a.posted_at || a.first_seen);
+  const img = a.image_url || a.mem.find(m => m.image_url)?.image_url;
+  return `<button class="card ${a.isNew ? 'new' : ''}" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
+    <div class="ph">${img ? `<img loading="lazy" referrerpolicy="no-referrer" src="${esc(img)}" alt="">` : ''}${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}</div>
+    <div class="body">
+      <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div></div>
+      <span class="who ${lead.is_private ? 'priv' : ''}">${lead.is_private ? 'Prywatne' : 'Agencja'}</span></div>
+      <div class="meta">${[String(a.area).replace('.', ',') + ' m²', rooms(a.rooms), floorTxt(a.floor, a.total_floors)].filter(Boolean).join(' · ')}</div>
+      <div class="loc"><b>${esc(a.location_label || 'Dzielnica nieznana')}</b><span>${esc(streetOf(a))}</span></div>
+      <div class="tags">${tagsOf(a)}</div>
+      <div class="foot"><span>${[...new Set(a.mem.map(m => PORTAL[m.portal]))].join(', ')}</span><span>${a.undated ? 'Na liście od ' : 'Dodane '}${d.getDate()}.${String(d.getMonth() + 1).padStart(2, '0')}</span></div>
+    </div></button>`;
+}
+
+// ---------- detail ----------
+async function openDetail(id) {
+  const a = D.apts.find(x => x.cluster_id === id); if (!a) return;
+  const box = document.getElementById('detail');
+  const draw = (det) => {
+    const imgs = []; for (const d of det) for (const u of d.images || []) if (!imgs.includes(u)) imgs.push(u);
+    if (!imgs.length) { const i = a.image_url || a.mem.find(m => m.image_url)?.image_url; if (i) imgs.push(i); }
+    const descs = det.filter(d => d.description);
+    const best = descs.sort((x, y) => (a.mem.findIndex(m => m.id === x.listing_id)) - (a.mem.findIndex(m => m.id === y.listing_id)))[0];
+    const rent = det.find(d => d.rent)?.rent;
+    const feats = [...new Set(det.flatMap(d => d.features || []))].filter(f => !/advertiser_type|build_year/.test(f)).slice(0, 40);
+    const costs = det.find(d => d.costs)?.costs;
+    const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
+    box.innerHTML = `
+    <div class="scrim" data-act="close"></div>
+    <aside class="panel" role="dialog" aria-modal="true" aria-label="Szczegóły mieszkania">
+      <div class="head">
+        <button class="icon-btn" data-act="close" aria-label="Zamknij">✕</button>
+        <div style="display:flex;gap:8px">
+          <button class="icon-btn ${fav ? 'fav' : ''}" data-act="fav" aria-pressed="${fav}">${fav ? '★ Ulubione' : '☆ Do ulubionych'}</button>
+          <button class="icon-btn ${rej ? 'rej' : ''}" data-act="rej" aria-pressed="${rej}">${rej ? 'Przywróć' : 'Odrzuć'}</button>
+        </div>
+      </div>
+      ${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}">`).join('')}</div>
+        ${imgs.length > 1 ? `<button class="nav prev" data-act="prev" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-act="next" aria-label="Następne zdjęcie">›</button>` : ''}
+        <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${det === null ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
+      <div class="sec">
+        <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²</div></div><span class="who ${a.mem[0]?.is_private ? 'priv' : ''}">${a.mem[0]?.is_private ? 'Prywatne' : 'Agencja'}</span></div>
+        ${costs ? `<div class="kv">${Object.entries(costs).map(([k, v]) => `<div><span>${esc(k)}</span>${esc(typeof v === 'object' ? JSON.stringify(v) : v)}</div>`).join('')}</div>` : `<p class="msg" style="margin:0">Koszty dodatkowe (prowizja, komórka, miejsce postojowe) pojawią się tu po włączeniu ich odczytu z opisu.</p>`}
+      </div>
+      <div class="sec">
+        <div class="kv">
+          <div><span>Metraż</span>${String(a.area).replace('.', ',')} m²</div>
+          <div><span>Pokoje</span>${a.rooms || 'brak danych'}</div>
+          <div><span>Piętro</span>${floorTxt(a.floor, a.total_floors)}</div>
+          <div><span>Rok budowy</span>${a.build_year || 'nieznany'}${a.year_conflict ? ' (portale się różnią)' : ''}</div>
+          <div><span>Dzielnica</span>${esc(a.location_label || 'nieznana')}${a.location_status === 'unknown' ? ' (niepewna)' : ''}</div>
+          <div><span>Ulica</span>${esc(streetOf(a))}</div>
+          <div><span>Rynek</span>${a.market === 'pierwotny' ? 'pierwotny' : a.market === 'wtorny' ? 'wtórny' : 'brak danych'}</div>
+          ${rent ? `<div><span>Czynsz</span>${zl(rent)}</div>` : ''}
+        </div>
+        <div class="tags">${tagsOf(a)}</div>
+      </div>
+      <div class="sec"><h3>Ogłoszenia tego mieszkania</h3><div class="lst">${a.mem.map(m => `
+        <a href="${esc(m.url)}" target="_blank" rel="noopener"><span><b>${PORTAL[m.portal]}</b> <small>${m.is_private ? 'prywatnie' : esc(m.agency || 'agencja')}</small></span><span>${zl(m.price)}${m.prev_price && m.prev_price > m.price ? ` <small>(było ${zl(m.prev_price)})</small>` : ''}</span></a>`).join('')}</div></div>
+      ${best ? `<div class="sec"><h3>Opis</h3><div class="desc clip" id="desc">${esc(best.description)}</div><button class="link" data-act="desc">Pokaż cały opis</button></div>` : ''}
+      ${feats.length ? `<div class="sec"><h3>Cechy z portali</h3><div class="tags">${feats.map(f => `<span class="tag">${esc(f.replace(/_types?::/g, ' ').replace(/::/g, ' '))}</span>`).join('')}</div></div>` : ''}
+    </aside>`;
+    const track = document.getElementById('track');
+    track?.addEventListener('scroll', () => { const c = document.getElementById('cnt'); if (c) c.textContent = (Math.round(track.scrollLeft / track.clientWidth) + 1) + ' / ' + imgs.length; }, { passive: true });
+    box.onclick = async e => {
+      const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
+      if (act === 'close') return closeDetail();
+      if (act === 'prev' || act === 'next') track.scrollBy({ left: (act === 'next' ? 1 : -1) * track.clientWidth, behavior: 'smooth' });
+      if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
+      if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); draw(det); }
+    };
+  };
+  document.body.style.overflow = 'hidden';
+  draw(null);
+  const { data } = await sb.from('listing_details').select('listing_id,description,images,features,rent,costs').in('listing_id', a.mem.map(m => m.id));
+  if (document.getElementById('detail').innerHTML) draw(data || []);
+}
+function closeDetail() { document.getElementById('detail').innerHTML = ''; document.body.style.overflow = ''; render(); }
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail(); });
+
+// ---------- events ----------
+app.addEventListener('click', e => {
+  const open = e.target.closest('[data-open]'); if (open) return openDetail(open.dataset.open);
+  const act = e.target.closest('[data-act]')?.dataset.act; if (!act || e.target.closest('#detail')) return;
+  const [k, v] = act.split(':');
+  if (k === 'logout') return sb.auth.signOut();
+  if (k === 'more') { S.limit += 30; return render(); }
+  if (k === 'view') S.view = v;
+  if (k === 'year') S.year = v;
+  if (k === 'sort') S.sort = v;
+  if (k === 'show') {
+    if (v === 'all') Object.assign(S, { onlyPriv: false, hidePrimary: false, hidden: false });
+    if (v === 'priv') S.onlyPriv = !S.onlyPriv;
+    if (v === 'prim') S.hidePrimary = !S.hidePrimary;
+    if (v === 'hidden') S.hidden = !S.hidden;
+  }
+  S.limit = 30; savePrefs(); render();
+});
+
+start();
+</script>
+</body>
+</html>
