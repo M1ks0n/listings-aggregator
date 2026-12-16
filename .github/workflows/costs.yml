@@ -1,0 +1,39 @@
+name: extra costs
+
+# Reads extra costs (commission, storage, parking) from listing descriptions with Gemini.
+# With ids: test mode, results go to the cost_tests table (model comparison).
+# Automatic run after each fetch will be added once the model is chosen.
+on:
+  workflow_dispatch:
+    inputs:
+      models:
+        description: "Comma separated Gemini model ids"
+        required: false
+        default: "gemini-3.5-flash-lite"
+      ids:
+        description: "Test mode: comma separated listing ids (empty = fill new listings)"
+        required: false
+        default: ""
+
+concurrency:
+  group: costs
+  cancel-in-progress: false
+
+jobs:
+  costs:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Read extra costs
+        env:
+          SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
+          SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          COST_MODELS: ${{ github.event.inputs.models || 'gemini-3.5-flash-lite' }}
+          IDS: ${{ github.event.inputs.ids }}
+        run: |
+          if [ -n "$IDS" ]; then python pipeline/costs.py --test --ids "$IDS"; else python pipeline/costs.py; fi
