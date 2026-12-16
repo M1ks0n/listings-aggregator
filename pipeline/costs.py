@@ -45,7 +45,8 @@ SCHEMA = {
             "required": ["status"],
         },
         "storage": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["komorka", "piwnica", "nie_dotyczy"]})),
-        "parking": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["garaz", "miejsce_postojowe", "nie_dotyczy"]})),
+        "parking": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["garaz", "miejsce_postojowe", "parking_dla_mieszkancow", "nie_dotyczy"]})),
+        "public_parking": {"type": "STRING", "nullable": True},
         "other": {
             "type": "ARRAY",
             "items": {
@@ -60,14 +61,15 @@ SCHEMA = {
             },
         },
     },
-    "required": ["commission", "storage", "parking", "other"],
+    "required": ["commission", "storage", "parking", "public_parking", "other"],
 }
 
 PROMPT = """Jesteś asystentem osoby kupującej mieszkanie. Z ogłoszenia poniżej wyciągnij TYLKO koszty i dodatki, które ogłoszenie podaje wprost. Nie zgaduj.
 
 Zasady:
 - commission (prowizja dla pośrednika płacona przez kupującego): "brak" tylko gdy ogłoszenie mówi wprost, że kupujący nie płaci prowizji (np. "bez prowizji", "0% prowizji", "oferta bezpośrednia, bez pośredników"); "do_zaplaty" gdy pisze, że kupujący płaci prowizję (podaj procent lub kwotę, jeśli są); w innym wypadku "nie_wiadomo". Sam fakt, że wystawia agencja, nie oznacza prowizji.
-- storage (komórka lokatorska lub piwnica) i parking (garaż, hala garażowa, miejsce postojowe): status "w_cenie" gdy jest wliczony w cenę mieszkania; "obowiazkowa_doplata" gdy trzeba go dokupić razem z mieszkaniem; "opcjonalna_doplata" gdy można go dokupić; "brak" gdy ogłoszenie mówi wprost, że go nie ma; "nie_wiadomo" gdy brak informacji albo nie wiadomo, czy jest w cenie. Gdy jest dopłata, podaj price_pln (kwota w złotych, "40 tys." = 40000). kind: rodzaj; "nie_dotyczy" gdy status to "brak" lub "nie_wiadomo".
+- storage (komórka lokatorska lub piwnica przypisana do mieszkania) i parking: status "w_cenie" gdy jest wliczony w cenę mieszkania; "obowiazkowa_doplata" tylko gdy ogłoszenie pisze wprost, że trzeba go dokupić (np. "obowiązkowo", "obligatoryjnie", "sprzedaż tylko razem z"); "opcjonalna_doplata" gdy można go dokupić albo podana jest osobna cena bez informacji, że zakup jest obowiązkowy; "brak" tylko gdy ogłoszenie mówi wprost, że go nie ma; "nie_wiadomo" gdy ogłoszenie o nim nie wspomina albo nie wiadomo, czy jest w cenie. Brak wzmianki to "nie_wiadomo", nigdy "brak". Gdy jest dopłata, podaj price_pln (kwota w złotych, "40 tys." = 40000). kind: rodzaj; "nie_dotyczy" gdy status to "brak" lub "nie_wiadomo".
+- parking to WYŁĄCZNIE miejsce przypisane do mieszkania albo dostępne tylko dla mieszkańców: miejsce w garażu lub hali garażowej (kind "garaz"), własne miejsce postojowe na zewnątrz (kind "miejsce_postojowe"), parking osiedlowy za szlabanem lub bramą tylko dla mieszkańców bez przypisanego miejsca (kind "parking_dla_mieszkancow"). Ogólnodostępne miejsca pod blokiem, przy ulicy, na osiedlu bez szlabanu, "łatwo zaparkować", "parking pod blokiem" bez informacji, że jest tylko dla mieszkańców, to NIE jest parking: zostaw parking jako "nie_wiadomo" (chyba że jest też prawdziwe miejsce) i opisz to krótko w public_parking (np. "ogólnodostępny parking pod blokiem"). Gdy nie ma takiej wzmianki, public_parking = null. Tytuł typu "mieszkanie z parkingiem" ani cecha z portalu typu "miejsce parkingowe" same nie wystarczają, liczy się opis.
 - other: inne jednorazowe opłaty dla kupującego przy zakupie (np. ogródek za dopłatą, umeblowanie za dopłatą). Nie wpisuj czynszu ani mediów.
 - quote: krótki dosłowny fragment ogłoszenia (do 15 słów), na którym się opierasz; null gdy brak.
 
