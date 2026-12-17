@@ -2,10 +2,10 @@ name: fetch listings
 
 on:
   schedule:
-    # times in UTC: 07:00 and 16:00 UTC = 08:00 and 17:00 in Warsaw (winter time;
+    # times in UTC: 06:37 and 15:37 UTC; GitHub starts them late, so about 08:00 and 17:00 in Warsaw (winter time;
     # in summer time they run an hour later, 09:00 and 18:00)
-    - cron: "0 7 * * *"
-    - cron: "0 16 * * *"
+    - cron: "37 6 * * *"
+    - cron: "37 15 * * *"
   workflow_dispatch:
     inputs:
       max_items:
