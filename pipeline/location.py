@@ -1,6 +1,10 @@
 """Decide whether a listing lies in the searched area: 'in', 'out' or 'unknown'.
 
-The area itself comes from the private config (never from this file), e.g.
+When the area is drawn (map_layers 'area' in the database, one or more polygons), the
+status comes from it: only a clearly outside apartment is 'out', every doubtful case
+(rough point near the line, portal naming a district on the other side) stays 'unknown'.
+
+Without a drawn area the private config decides (never in this file), e.g.
 {
   "districts_in": ["<district>", ...],         # whole districts that are wanted
   "districts_out": ["<district>", ...],        # whole districts that are not
@@ -12,6 +16,7 @@ Inside a partial district the longest matching name wins, then the optional
 longitude rule, otherwise the listing stays 'unknown'.
 """
 import json
+import math
 from pathlib import Path
 
 from normalize import plain
@@ -43,8 +48,57 @@ def _in_polygon(x, y, polygon):
     return not any(_in_ring(x, y, hole) for hole in polygon[1:])
 
 
+KX, KY = 71500.0, 111200.0  # metres per degree of longitude / latitude around Krakow
+
+
+def _polys(geom):
+    return [geom["coordinates"]] if geom["type"] == "Polygon" else geom["coordinates"]
+
+
+def _edge_m(x, y, polys):
+    """Distance in metres from a point to the nearest edge of the polygons."""
+    best = math.inf
+    for poly in polys:
+        for ring in poly:
+            for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+                ax, ay, bx, by = (ax - x) * KX, (ay - y) * KY, (bx - x) * KX, (by - y) * KY
+                dx, dy = bx - ax, by - ay
+                ln = dx * dx + dy * dy
+                t = max(0.0, min(1.0, -(ax * dx + ay * dy) / ln)) if ln else 0.0
+                best = min(best, math.hypot(ax + t * dx, ay + t * dy))
+    return best
+
+
+class Area:
+    """The searched area drawn on the map (map_layers 'area'): one or more polygons."""
+
+    def __init__(self, geojson):
+        self.polys = [p for f in geojson["features"] for p in _polys(f["geometry"])]
+
+    def inside(self, x, y):
+        return any(_in_polygon(x, y, p) for p in self.polys)
+
+    def edge_m(self, x, y):
+        return _edge_m(x, y, self.polys)
+
+    def relation(self, polys, tol=120):
+        """'in', 'out' or 'partial' for a district; points within tol metres of an edge are ignored."""
+        seen = set()
+        for poly in polys:
+            for x, y in poly[0]:
+                if self.edge_m(x, y) > tol:
+                    seen.add(self.inside(x, y))
+        for poly in self.polys:
+            for x, y in poly[0]:
+                if any(_in_polygon(x, y, p) for p in polys) and _edge_m(x, y, polys) > tol:
+                    seen.add("cut")
+        if "cut" in seen or seen == {True, False}:
+            return "partial"
+        return "in" if seen == {True} else "out" if seen == {False} else "partial"
+
+
 class Locator:
-    def __init__(self, cfg):
+    def __init__(self, cfg, area=None):
         fc = json.loads(GEO.read_text(encoding="utf-8"))
         self.districts = [(f["properties"]["name"], _rings(f["geometry"])) for f in fc["features"]]
         self.names = {plain(n): n for n, _ in self.districts}
@@ -52,6 +106,8 @@ class Locator:
         self.d_in = {plain(x) for x in self.cfg.get("districts_in", [])}
         self.d_out = {plain(x) for x in self.cfg.get("districts_out", [])}
         self.partial = {plain(k): v for k, v in self.cfg.get("partial", {}).items()}
+        self.area = Area(area) if area and area.get("features") else None
+        self.district_rel = {n: self.area.relation(p) for n, p in self.districts} if self.area else {}
 
     def district_at(self, lat, lon):
         if lat is None or lon is None:
@@ -72,6 +128,8 @@ class Locator:
     def classify(self, listing):
         """Returns (status, label). If the coordinates and the portal's own district name
         lead to different answers (typical near a district border), the result is 'unknown'."""
+        if self.area:
+            return self._classify_area(listing)
         status, label = self._classify(listing)
         named = self.district_from_text(listing.get("district_raw") or "")
         if named and label and named != label and label != "poza Krakowem":
@@ -125,3 +183,33 @@ class Locator:
         if max_lon is not None and listing.get("geo_exact") and listing.get("lon") is not None:
             return ("in" if listing["lon"] <= max_lon else "out"), district
         return "unknown", district
+
+    def _classify_area(self, listing):
+        """Status from the drawn area. Only a clearly outside apartment is 'out'; whenever the
+        point, its precision and the district named by the portal disagree, it stays 'unknown'.
+        listing['_geo'] = (level, radius) comes from geo.mark_precision."""
+        level, radius = listing.get("_geo") or (("exact", None) if listing.get("geo_exact") else ("area", None))
+        named = self.district_from_text(listing.get("district_raw") or "") \
+            or self.district_from_text(listing.get("loc_text") or "")
+        named_rel = self.district_rel.get(named)
+        lat, lon = listing.get("lat"), listing.get("lon")
+        if level in ("exact", "approx") and lat is not None and lon is not None:
+            label = self.district_at(lat, lon)
+            if label == "poza Krakowem" and named:
+                label = named
+            inside, edge = self.area.inside(lon, lat), self.area.edge_m(lon, lat)
+            if level == "approx":
+                r = radius or 500
+                if edge <= r:
+                    return "unknown", label          # the circle crosses the line
+                if inside:
+                    return ("unknown" if named_rel == "out" else "in"), label
+                return ("unknown" if named_rel == "in" else "out"), label
+            if inside:
+                return ("unknown" if named_rel == "out" else "in"), label
+            if edge <= 150 and named_rel != "out":
+                return "unknown", label              # just outside the line, portal names a district that reaches in
+            return ("unknown" if named_rel == "in" else "out"), label
+        if named_rel in ("in", "out"):
+            return named_rel, named
+        return "unknown", named
