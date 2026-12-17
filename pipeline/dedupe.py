@@ -26,14 +26,21 @@ def _compatible(a, b, key):
     return a[key] == b[key]
 
 
+def _same_known(a, b, key):
+    return a.get(key) is not None and a.get(key) == b.get(key)
+
+
 def same_apartment(a, b):
     """'sure', 'likely' or None."""
     if a["portal"] == b["portal"]:
         return None
     rounded = a.get("area_rounded") or b.get("area_rounded")
     da = abs(float(a["area"]) - float(b["area"]))
-    if da > (1.0 if rounded else 0.35):
+    if da > 1.0:
         return None
+    # agencies sometimes round the area themselves (51.43 vs 51): above 0.35 m2 the pair
+    # needs the same price and a location match, unless the portal is known to round
+    loose = da > 0.35 and not rounded
     if not _compatible(a, b, "floor") or not _compatible(a, b, "rooms"):
         return None
     pa, pb = float(a["price"]), float(b["price"])
@@ -41,11 +48,25 @@ def same_apartment(a, b):
     geo = a.get("geo_exact") and b.get("geo_exact")
     d = _dist_m(a, b) if geo else None
     same_street = bool(street_key(a.get("street")) and street_key(a.get("street")) == street_key(b.get("street")))
+    near = same_street or (d is not None and d < 150)
     if dp == 0:
-        if d is not None and d > 1500 and not same_street:
+        if loose and not near:
             return None
+        if d is not None and d > 1500 and not same_street:
+            # some portals give only a rough point; accept when the building matches too
+            if not (da <= 0.05 and _same_known(a, b, "floor") and _same_known(a, b, "total_floors")
+                    and _same_known(a, b, "build_year")):
+                return None
         return "sure"
-    if dp <= 0.08 and da <= 0.05 and not rounded and (same_street or (d is not None and d < 150)):
+    if loose:
+        return None
+    if dp <= 0.08 and da <= 0.05 and not rounded and near:
+        return "likely"
+    # owner's listing on a portal that rounds the area vs an agency listing with another price
+    if (rounded and dp <= 0.05 and da <= 0.5 and same_street
+            and bool(a.get("is_private")) != bool(b.get("is_private"))
+            and _same_known(a, b, "floor") and _same_known(a, b, "total_floors")
+            and _same_known(a, b, "rooms")):
         return "likely"
     return None
 
@@ -86,7 +107,7 @@ def lead_order(l):
     return (not l.get("is_private"), PORTAL_ORDER.get(l["portal"], 9), l.get("first_seen") or "")
 
 
-def build_clusters(listings, assignment, min_price_per_m2=7000):
+def build_clusters(listings, assignment, min_price_per_m2=7000, max_price=None, min_area=None):
     groups = {}
     for l in listings:
         groups.setdefault(assignment[l["id"]], []).append(l)
@@ -112,6 +133,8 @@ def build_clusters(listings, assignment, min_price_per_m2=7000):
             reason = "parter"
         elif loc_status == "out":
             reason = "poza obszarem"
+        elif (max_price and min(prices) > max_price) or (min_area and area < min_area):
+            reason = "poza filtrem"  # portals sometimes pad the results with offers outside the search
         elif float(lead["price"]) / area < min_price_per_m2:
             reason = "podejrzana cena za m2"
         posted = sorted(str(m["posted_at"]) for m in members if m.get("posted_at"))
