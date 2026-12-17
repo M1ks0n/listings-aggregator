@@ -135,7 +135,8 @@ def main():
                         "note": note, "ok": ok, "started_at": run_started})
         print(f"{portal}: fetched {fetched}, usable {len(rows)}, new {len(new)}" + (f" | {note}" if note else ""))
 
-    all_listings = dict(existing)
+    # copies, so that the comparison with "existing" below notices new clusters and locations
+    all_listings = {k: dict(v) for k, v in existing.items()}
     all_listings.update(touched)
     listings = list(all_listings.values())
 
