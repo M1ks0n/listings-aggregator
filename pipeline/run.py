@@ -28,6 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
+from geo import add_points, fetch_trams  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
 from sources import actor_input, estimate_cost, listed_offers, run_actor  # noqa: E402
@@ -50,6 +51,18 @@ def search_limits(cfg):
         m = re.search(r"filter_float_m:from\]=(\d+)", urls)
         min_area = float(m.group(1)) if m else None
     return max_price, min_area
+
+
+def refresh_trams(db, now, max_age_days=7):
+    """Tram tracks for the map, refreshed weekly; a failure never stops the run."""
+    try:
+        rows = db._req("GET", "map_layers?select=updated_at&key=eq.trams")
+        if rows and (now - parse_ts(rows[0]["updated_at"])).days < max_age_days:
+            return
+        db.upsert("map_layers", [{"key": "trams", "geojson": fetch_trams(), "updated_at": now.isoformat()}], "key")
+        print("tram tracks refreshed")
+    except Exception as e:
+        print(f"tram tracks not refreshed: {type(e).__name__}: {str(e)[:150]}")
 
 
 def main():
@@ -161,12 +174,14 @@ def main():
 
     max_price, min_area = search_limits(cfg)
     clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000), max_price, min_area)
+    add_points(clusters, listings)
     for c in clusters:
         c["updated_at"] = run_started
     db.upsert("clusters", clusters, "cluster_id")
     db.delete_where("clusters", "updated_at=lt." + run_started.replace("+", "%2B"))
     if run_log:
         db.insert("runs", run_log)
+    refresh_trams(db, now)
 
     visible = sum(1 for c in clusters if not c["reject_reason"])
     print(f"saved {len(changed)} listing rows, {len(clusters)} apartments ({visible} visible)")
