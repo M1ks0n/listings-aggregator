@@ -153,15 +153,17 @@ const dayLabel = key => {
   return diff === 0 ? 'Dziś, ' + txt : diff === 1 ? 'Wczoraj, ' + txt : txt;
 };
 // planned starts of the fetch workflow in UTC (keep in sync with .github/workflows/fetch.yml)
-const RUN_SLOTS_UTC = [[6, 37], [15, 37]];
+const RUN_SLOTS_UTC = [[6, 23], [14, 23]];
 const nextRun = () => {
   const now = new Date();
-  for (let d = 0; d < 2; d++) for (const [h, m] of RUN_SLOTS_UTC) {
-    // GitHub usually starts scheduled jobs 15-40 minutes late; show the time rounded to half an hour
-    const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + d, h, m + 25));
-    if (t > now) { const r = new Date(Math.round(t.getTime() / 18e5) * 18e5); return (r.getDate() !== now.getDate() ? 'jutro ' : '') + 'ok. ' + r.getHours() + ':' + String(r.getMinutes()).padStart(2, '0'); }
-  }
-  return '';
+  // GitHub starts scheduled jobs late (usually 30-50 minutes), so the expected time is the start plus 37 minutes
+  const at = (d, h, m) => new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + d, h, m + 37));
+  const txt = t => { const r = new Date(Math.round(t.getTime() / 18e5) * 18e5); return (r.getDate() !== now.getDate() ? (r > now ? 'jutro ' : 'wczoraj ') : '') + 'ok. ' + r.getHours() + ':' + String(r.getMinutes()).padStart(2, '0'); };
+  const all = [-1, 0, 1].flatMap(d => RUN_SLOTS_UTC.map(([h, m]) => at(d, h, m)));
+  const due = all.filter(t => t <= now).pop(), last = D?.lastRun ? new Date(D.lastRun).getTime() : 0;
+  // the planned fetch has not delivered yet: say so instead of jumping to the next one
+  if (due && last < due.getTime() - 36e5 && now - due < 3 * 36e5) return 'pobranie planowane na ' + txt(due) + ' jeszcze nie dotarło';
+  return 'kolejne pobranie ' + txt(all.find(t => t > now));
 };
 const hhmm = iso => { const d = new Date(iso); return d.getDate() + '.' + String(d.getMonth() + 1).padStart(2, '0') + ', ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
@@ -358,6 +360,9 @@ function filtered() {
 
 const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data-act="${act}">${esc(label)}</button>`;
 
+const mapJs = () => import('./map.js?v=' + Math.floor(Date.now() / 36e5));
+const mapCtx = () => ({ sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render });
+
 function render() {
   const list = filtered();
   const visible = D.apts.filter(a => !a.reject_reason && !isFlag(a, 'rejected'));
@@ -369,11 +374,13 @@ function render() {
   else groups = [{ key: null, items: shown }];
   const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden;
   const mapMode = S.mode === 'map', filters = !mapMode || S.bar;
+  // keep the page as tall as it was, so a redraw does not make the browser jump to the top
+  const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
   app.innerHTML = `
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
     <div class="stats">
-      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}<br>kolejne pobranie ${nextRun()}</span></div>
+      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}<br>${nextRun()}</span></div>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
@@ -389,7 +396,7 @@ function render() {
   <main class="wrap">
     <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}</p>
     ${list.length ? '' : '<p class="empty">Brak mieszkań dla tych filtrów.</p>'}
-    ${mapMode ? '<div id="mapslot"></div>' : groups.map(g => `
+    ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
       ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
       <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
     ${!mapMode && list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
@@ -400,7 +407,7 @@ function render() {
   if (mapMode) {
     const slot = document.getElementById('mapslot');
     // the hour in the address makes browsers pick up a new map.js within an hour
-    import('./map.js?v=' + Math.floor(Date.now() / 36e5)).then(m => m.show(slot, list, { sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render }))
+    mapJs().then(m => m.show(slot, list, mapCtx()))
       .catch(() => { slot.innerHTML = '<p class="empty">Nie udało się wczytać mapy. Odśwież stronę.</p>'; });
   }
 }
@@ -490,6 +497,7 @@ async function drawDetail() {
     const rent = det.find(d => d.rent)?.rent;
     const feats = [...new Set(det.flatMap(d => d.features || []))].filter(f => !/advertiser_type|build_year/.test(f)).slice(0, 40);
     const costs = a.costs || det.find(d => d.costs)?.costs;
+    const hasPoint = a.lat != null && a.lon != null && (a.geo_precision === 'exact' || a.geo_precision === 'approx');
     const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
     box.innerHTML = `
     <div class="scrim" data-act="close"></div>
@@ -524,12 +532,16 @@ async function drawDetail() {
         </div>
         <div class="tags">${tagsOf(a)}</div>
       </div>
+      <div class="sec"><h3>Lokalizacja</h3>${hasPoint ? `<div id="minimap" style="height:240px;border-radius:12px;overflow:hidden;background:#E5E7EB;position:relative;z-index:0"></div>
+        <p class="msg" style="margin:0">${esc(streetOf(a))}, ${esc(a.location_label || 'Kraków')}${a.geo_precision === 'approx' ? ' · lokalizacja przybliżona, okrąg ok. ' + (a.geo_radius || 500) + ' m' : ` · <a href="https://www.google.com/maps/search/?api=1&query=${a.lat},${a.lon}" target="_blank" rel="noopener">Google Maps ↗</a>`}</p>`
+        : `<p class="msg" style="margin:0">Portal podał tylko dzielnicę (${esc(a.location_label || 'nieznana')}), więc nie ma czego zaznaczyć na mapie.</p>`}</div>
       <div class="sec"><h3>Ogłoszenia tego mieszkania</h3><div class="lst">${a.mem.map(m => `
         <a href="${esc(m.url)}" target="_blank" rel="noopener"><span><b>${PORTAL[m.portal]}</b> <small>${m.is_private ? 'prywatnie' : esc(m.agency || 'agencja')}</small></span><span>${zl(m.price)}${m.prev_price && m.prev_price > m.price ? ` <small>(było ${zl(m.prev_price)})</small>` : ''}</span></a>`).join('')}</div></div>
       ${best ? `<div class="sec"><h3>Opis</h3><div class="desc clip" id="desc">${esc(best.description)}</div><button class="link" data-act="desc">Pokaż cały opis</button></div>` : ''}
       ${feats.length ? `<div class="sec"><h3>Cechy z portali</h3><div class="tags">${feats.map(f => `<span class="tag">${esc(f.replace(/_types?::/g, ' ').replace(/::/g, ' '))}</span>`).join('')}</div></div>` : ''}
     </aside>`;
     const track = document.getElementById('track');
+    const mm = document.getElementById('minimap'); if (mm) mapJs().then(m => m.minimap(mm, a, mapCtx())).catch(() => {});
     track?.addEventListener('scroll', () => { const c = document.getElementById('cnt'); if (c) c.textContent = (Math.round(track.scrollLeft / track.clientWidth) + 1) + ' / ' + imgs.length; }, { passive: true });
     box.onclick = async e => {
       const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;

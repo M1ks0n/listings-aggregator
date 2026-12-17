@@ -54,17 +54,25 @@ export async function show(slot, list, context) {
     host.innerHTML = '<div class="mapbox"><p class="empty">Ładowanie mapy…</p></div><div class="nomap"></div>';
   }
   slot.appendChild(host);
+  slot.style.minHeight = '';
   try { await (ready ||= boot()); } catch (e) { ready = null; host.querySelector('.mapbox').innerHTML = `<p class="empty">${ctx.esc(e.message)}</p>`; return; }
   if (!host.isConnected) return;
   draw(pending);
   map.invalidateSize();
 }
 
-async function boot() {
+let libs = null;
+const loadLibs = () => libs ||= (async () => {
   const st = document.createElement('style'); st.textContent = STYLE; document.head.appendChild(st);
   await Promise.all([css(CDN + 'leaflet/1.9.4/leaflet.min.css'), css(CDN + 'leaflet.markercluster/1.5.3/MarkerCluster.min.css')]);
   await js(CDN + 'leaflet/1.9.4/leaflet.min.js');
   await js(CDN + 'leaflet.markercluster/1.5.3/leaflet.markercluster.min.js');
+})();
+let layerRows = null;
+const loadLayers = () => layerRows ||= ctx.sb.from('map_layers').select('key,geojson').then(({ data }) => data || []);
+
+async function boot() {
+  await loadLibs();
   const L = window.L, box = host.querySelector('.mapbox');
   box.innerHTML = '';
   map = L.map(box, { zoomControl: true, maxZoom: 19, minZoom: 10 }).setView(view.c || KRAKOW, view.z || 12);
@@ -84,7 +92,8 @@ async function boot() {
     const d = L.DomUtil.create('div', 'maplegend');
     d.innerHTML = '<div><i style="width:14px;height:9px;border:1.5px solid #16181D;border-radius:3px;background:#fff"></i>lokalizacja z ulicą</div>'
       + '<div><i style="width:12px;height:12px;border:1.5px dashed #16181D;border-radius:50%"></i>lokalizacja przybliżona</div>'
-      + '<div><i style="width:14px;height:0;border-top:3px solid #D4111E"></i>tramwaj</div>';
+      + '<div><i style="width:14px;height:0;border-top:3px solid #D4111E"></i>tramwaj</div>'
+      + '<div><i style="width:14px;height:0;border-top:3px solid #1D4ED8"></i>mój obszar</div>';
     return d;
   };
   legend.addTo(map);
@@ -92,7 +101,7 @@ async function boot() {
   map.on('baselayerchange', e => { view.base = e.layer === orto ? 'orto' : 'osm'; saveView(); });
   map.on('overlayadd overlayremove', e => { (view.off ||= {})[e.name] = e.type === 'overlayremove'; saveView(); });
   map.on('zoomend', syncStops);
-  ctx.sb.from('map_layers').select('key,geojson').then(({ data }) => { for (const r of data || []) addLayer(r.key, r.geojson); });
+  loadLayers().then(rows => { for (const r of rows) addLayer(r.key, r.geojson); });
 }
 
 function overlay(name, layer) {
@@ -104,7 +113,7 @@ function addLayer(key, gj) {
   const L = window.L;
   if (key === 'area') {
     overlay('Mój obszar', L.geoJSON(gj, { pane: 'area', interactive: false,
-      style: f => ({ color: '#1D4ED8', weight: 3, fillColor: '#1D4ED8', fillOpacity: .05, dashArray: f.properties.kind === 'partial' ? '9 8' : null }) }));
+      style: f => ({ color: '#1D4ED8', weight: 3, fillColor: '#1D4ED8', fillOpacity: .05 }) }));
   }
   if (key === 'trams') {
     const kind = k => ({ filter: f => f.properties.kind === k, pane: 'trams', interactive: false });
@@ -152,6 +161,7 @@ function draw(list) {
     const approx = a.geo_precision === 'approx';
     const cls = [approx ? 'approx' : '', a.reject_reason ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
       a.priv ? 'priv' : '', ctx.openId() === a.cluster_id ? 'sel' : ''].join(' ');
+    if (approx) L.circle([a.lat, a.lon], { radius: a.geo_radius || 500, pane: 'approx', interactive: false, color: '#fff', weight: 4, opacity: .75, fill: false }).addTo(circles);
     if (approx) L.circle([a.lat, a.lon], { radius: a.geo_radius || 500, pane: 'approx', interactive: false, color: '#16181D', weight: 1.5, dashArray: '5 6', fillOpacity: .06 }).addTo(circles);
     const m = L.marker([a.lat, a.lon], { icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin ${cls}">${label(a)}</div>` }), keyboard: false });
     if (ctx.narrow()) {
@@ -169,4 +179,26 @@ function draw(list) {
     <h3>Bez lokalizacji na mapie (${off.length})</h3>
     <p>Portal podał tylko dzielnicę albo samo miasto, więc tych mieszkań nie da się uczciwie zaznaczyć.</p>
     <div class="row">${off.map(a => `<button class="chip" data-open="${ctx.esc(a.cluster_id)}">${label(a)} · ${ctx.esc(a.location_label || 'dzielnica nieznana')}</button>`).join('')}</div>`;
+}
+
+// Small map in the detail panel: the apartment's point (or circle) with tram tracks around it.
+let miniMap = null;
+export async function minimap(el, a, context) {
+  ctx = context;
+  await loadLibs();
+  if (!el.isConnected) return;
+  const L = window.L, approx = a.geo_precision === 'approx', at = [a.lat, a.lon];
+  try { if (miniMap) miniMap.remove(); } catch {}
+  miniMap = L.map(el, { scrollWheelZoom: false, maxZoom: 19, minZoom: 10 }).setView(at, approx ? 14 : 16);
+  const m = miniMap;
+  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(m);
+  m.createPane('trams').style.zIndex = 430; m.getPane('trams').style.pointerEvents = 'none';
+  if (approx) L.circle(at, { radius: a.geo_radius || 500, interactive: false, color: '#16181D', weight: 1.5, dashArray: '5 6', fillOpacity: .1 }).addTo(m);
+  else L.marker(at, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin">${label(a)}</div>` }) }).addTo(m);
+  loadLayers().then(rows => {
+    if (miniMap !== m || !el.isConnected) return;
+    const tr = rows.find(r => r.key === 'trams'); if (!tr) return;
+    L.geoJSON(tr.geojson, { filter: f => f.properties.kind !== 'stop', pane: 'trams', interactive: false,
+      style: f => ({ color: '#D4111E', weight: 3, dashArray: f.properties.kind === 'construction' ? '3 8' : null }) }).addTo(m);
+  });
 }
