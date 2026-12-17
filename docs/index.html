@@ -143,6 +143,17 @@ const dayLabel = key => {
   const diff = Math.round((new Date(localDay(new Date())) - new Date(key)) / 864e5);
   return diff === 0 ? 'Dziś, ' + txt : diff === 1 ? 'Wczoraj, ' + txt : txt;
 };
+// planned starts of the fetch workflow in UTC (keep in sync with .github/workflows/fetch.yml)
+const RUN_SLOTS_UTC = [[6, 37], [15, 37]];
+const nextRun = () => {
+  const now = new Date();
+  for (let d = 0; d < 2; d++) for (const [h, m] of RUN_SLOTS_UTC) {
+    // GitHub usually starts scheduled jobs 15-40 minutes late; show the time rounded to half an hour
+    const t = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + d, h, m + 25));
+    if (t > now) { const r = new Date(Math.round(t.getTime() / 18e5) * 18e5); return (r.getDate() !== now.getDate() ? 'jutro ' : '') + 'ok. ' + r.getHours() + ':' + String(r.getMinutes()).padStart(2, '0'); }
+  }
+  return '';
+};
 const hhmm = iso => { const d = new Date(iso); return d.getDate() + '.' + String(d.getMonth() + 1).padStart(2, '0') + ', ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
 let S = loadPrefs();
@@ -315,7 +326,7 @@ function render() {
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="logout">Wyloguj</button></p></div>
     <div class="stats">
-      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}</span></div>
+      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}<br>kolejne pobranie ${nextRun()}</span></div>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
@@ -362,7 +373,7 @@ function costLines(c, price) {
   for (const [key, def] of [['storage', 'Komórka / piwnica'], ['parking', 'Miejsce postojowe']]) {
     const it = c[key] || {};
     const paid = it.status === 'obowiazkowa_doplata' || it.status === 'opcjonalna_doplata';
-    L.push([KIND[it.kind] || def, (ST[it.status] || 'brak informacji') + (paid ? (it.price_pln ? ' +' + zl(it.price_pln) : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
+    L.push([KIND[it.kind] || def, (KIND[it.kind] && it.status === 'nie_wiadomo' ? 'jest, nie wiadomo czy w cenie' : ST[it.status] || 'brak informacji') + (paid ? (it.price_pln ? ' +' + zl(it.price_pln) : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
   }
   if (c.public_parking) L.push(['Parking ogólnodostępny', esc(c.public_parking) + ' (nie jest przypisany do mieszkania)', '', '']);
   for (const o of c.other || []) L.push([esc(o.label), (o.required ? 'obowiązkowo' : 'opcjonalnie') + (o.price_pln ? ' +' + zl(o.price_pln) : ''), q(o.quote), o.required ? 'amber' : '']);
