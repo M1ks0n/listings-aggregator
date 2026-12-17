@@ -15,7 +15,9 @@ left out), the same run fetches that portal once more with "catchup_items" (defa
 import datetime as dt
 import json
 import os
+import re
 import sys
+import urllib.parse
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -31,6 +33,19 @@ def parse_ts(s):
     if not s:
         return None
     return dt.datetime.fromisoformat(str(s).replace("Z", "+00:00"))
+
+
+def search_limits(cfg):
+    """Price cap and minimal area: from the config, else read from the search links in it."""
+    max_price, min_area = cfg.get("max_price"), cfg.get("min_area")
+    urls = " ".join(urllib.parse.unquote(str(p.get("url", ""))) for p in cfg.get("portals", {}).values())
+    if not max_price:
+        m = re.search(r"filter_float_price:to\]=(\d+)", urls)
+        max_price = float(m.group(1)) if m else None
+    if not min_area:
+        m = re.search(r"filter_float_m:from\]=(\d+)", urls)
+        min_area = float(m.group(1)) if m else None
+    return max_price, min_area
 
 
 def main():
@@ -127,7 +142,8 @@ def main():
     db.upsert("listings", changed, "id")
     db.upsert("listing_details", list({d["listing_id"]: d for d in details}.values()), "listing_id", batch=100)
 
-    clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000))
+    max_price, min_area = search_limits(cfg)
+    clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000), max_price, min_area)
     for c in clusters:
         c["updated_at"] = run_started
     db.upsert("clusters", clusters, "cluster_id")

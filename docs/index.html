@@ -101,10 +101,18 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .desc{white-space:pre-line;font-size:14px;color:#1F2937}
 .desc.clip{max-height:220px;overflow:hidden;-webkit-mask-image:linear-gradient(#000 70%,transparent)}
 .costs{display:flex;flex-direction:column;gap:8px}
-.cl{display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 12px;font-size:14px;padding:6px 0;border-bottom:1px dashed #E5E7EB}
-.cl small{grid-column:1/-1;color:var(--muted);font-size:12px}
-.cl b{font-weight:600;text-align:right}.cl b.amber{color:#9A4B00}.cl b.green{color:#1D6B3A}
+.cl{display:flex;flex-wrap:wrap;justify-content:space-between;gap:2px 12px;font-size:14px;padding:6px 0;border-bottom:1px dashed #E5E7EB}
+.cl small{flex-basis:100%;color:var(--muted);font-size:12px}
+.cl b{font-weight:600;text-align:right;margin-left:auto;max-width:65%}.cl b.amber{color:#9A4B00}.cl b.green{color:#1D6B3A}
 .cl.total{border-bottom:0;font-size:15px}.cl.total b{font-size:16px}
+.cmini{display:flex;flex-direction:column;gap:3px;font-size:12.5px;padding-top:8px;border-top:1px solid #EEF0F3}
+.cmini div{display:flex;justify-content:space-between;gap:10px}
+.cmini span{color:var(--muted)}
+.cmini b{font-weight:600;text-align:right}.cmini b.amber{color:#9A4B00}.cmini b.green{color:#1D6B3A}
+.cmini .tot{font-size:13px;padding-top:2px}.cmini .tot span{color:var(--ink)}
+.card.open{outline:3px solid var(--ink);outline-offset:2px}
+/* wide screens: the detail panel stays open next to the list, which remains usable */
+@media (min-width:1000px){.scrim{display:none}body.has-panel #app{padding-right:clamp(0px,calc(2560px - 100vw),640px)}}
 .link{background:none;border:0;color:var(--blue);font-weight:600;cursor:pointer;padding:6px 0;min-height:40px;text-align:left}
 /* login */
 .login{max-width:380px;margin:12vh auto;background:#fff;border:1px solid var(--line);border-radius:16px;padding:28px;display:flex;flex-direction:column;gap:14px}
@@ -129,7 +137,7 @@ const SUPABASE_KEY = 'sb_publishable_kRbbTa0v1WvABJ-hhqwslg_G8U26o_x'; // public
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
 const PORTAL = { otodom: 'Otodom', olx: 'OLX', adresowo: 'Adresowo', nol: 'Nieruchomosci-online', gratka: 'Gratka' };
-const REASON = { 'parter': 'Parter', 'poza obszarem': 'Poza obszarem', 'podejrzana cena za m2': 'Podejrzana cena za m²' };
+const REASON = { 'parter': 'Parter', 'poza obszarem': 'Poza obszarem', 'podejrzana cena za m2': 'Podejrzana cena za m²', 'poza filtrem': 'Poza filtrem (cena lub metraż)' };
 const MONTHS = ['stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia'];
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -159,9 +167,12 @@ const hhmm = iso => { const d = new Date(iso); return d.getDate() + '.' + String
 let S = loadPrefs();
 let D = null; // data
 let me = null;
+let openId = null; // apartment shown in the detail panel
+const detCache = new Map();
+const narrow = () => window.matchMedia('(max-width:999px)').matches;
 
 function loadPrefs() {
-  const base = { view: 'all', year: 'all', onlyPriv: false, hidePrimary: false, hidden: false, sort: 'new', limit: 30 };
+  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30 };
   try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30 }); } catch { return base; }
 }
 function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify(S)); } catch {} }
@@ -295,7 +306,7 @@ function filtered() {
     if (S.year === 'old' && a.year_tag !== 'starsze') return false;
     if (S.year === 'unk' && a.year_tag !== 'rok nieznany') return false;
     if (S.onlyPriv && !a.priv) return false;
-    if (S.hidePrimary && a.market === 'pierwotny') return false;
+    if (S.onlyPrimary && a.market !== 'pierwotny') return false;
     return true;
   });
   const ppm = a => a.price / a.area;
@@ -321,7 +332,7 @@ function render() {
   let groups = [];
   if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
   else groups = [{ key: null, items: shown }];
-  const allNone = !S.onlyPriv && !S.hidePrimary && !S.hidden;
+  const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden;
   app.innerHTML = `
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="logout">Wyloguj</button></p></div>
@@ -335,11 +346,11 @@ function render() {
   <div class="bar"><div class="wrap">
     <div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
     <div class="row"><b>Rok budowy</b>${chip('Każdy', S.year === 'all', 'year:all')}${chip('1995+', S.year === '1995', 'year:1995')}${chip('Starsze', S.year === 'old', 'year:old')}${chip('Rok nieznany', S.year === 'unk', 'year:unk')}</div>
-    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Bez rynku pierwotnego', S.hidePrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>
+    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>
     <div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>
   </div></div>
   <main class="wrap">
-    <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena)' : ''}</p>
+    <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}</p>
     ${list.length ? '' : '<p class="empty">Brak mieszkań dla tych filtrów.</p>'}
     ${groups.map(g => `
       ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
@@ -347,6 +358,7 @@ function render() {
     ${list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
   </main>
   <div id="detail"></div>`;
+  if (openId) drawDetail();
 }
 
 function tagsOf(a) {
@@ -375,11 +387,15 @@ function costLines(c, price) {
     const paid = it.status === 'obowiazkowa_doplata' || it.status === 'opcjonalna_doplata';
     L.push([KIND[it.kind] || def, (KIND[it.kind] && it.status === 'nie_wiadomo' ? 'jest, nie wiadomo czy w cenie' : ST[it.status] || 'brak informacji') + (paid ? (it.price_pln ? ' +' + zl(it.price_pln) : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
   }
-  if (c.public_parking) L.push(['Parking ogólnodostępny', esc(c.public_parking) + ' (nie jest przypisany do mieszkania)', '', '']);
+  if (c.public_parking) L.push(['Parking ogólnodostępny', 'nieprzypisany do mieszkania', ` <small>${esc(c.public_parking)}</small>`, '']);
   for (const o of c.other || []) L.push([esc(o.label), (o.required ? 'obowiązkowo' : 'opcjonalnie') + (o.price_pln ? ' +' + zl(o.price_pln) : ''), q(o.quote), o.required ? 'amber' : '']);
   return L;
 }
-const grossTxt = a => a.costs && a.costs.gross_pln && a.costs.gross_pln > a.price ? 'Z dodatkami: ' + zl(a.costs.gross_pln) + (a.costs.gross_incomplete ? ' + nieznane kwoty' : '') : '';
+const costMini = a => {
+  const c = a.costs; if (!c) return '';
+  return `<div class="cmini">${costLines(c, a.price).map(([k, v, , cls]) => `<div><span>${k}</span><b class="${cls}">${v}</b></div>`).join('')}
+    <div class="tot"><span>Cena przy kupnie wszystkiego</span><b>${zl(c.gross_pln || a.price)}${c.gross_incomplete ? ' + nieznane kwoty' : ''}</b></div></div>`;
+};
 const newTxt = a => a.isNewFlat ? 'Nowe mieszkanie' : 'Nowe ogłoszenie: ' + a.newPortals.map(p => PORTAL[p]).join(', ');
 const streetOf = a => a.mem.find(m => m.street)?.street || 'Ulica nie podana';
 
@@ -388,18 +404,19 @@ function card(a) {
   const d = new Date(a.posted_at || a.first_seen);
   const imgs = a.images || [];
   const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
-  return `<article class="card ${a.isNew ? 'new' : ''}">
+  return `<article class="card ${a.isNew ? 'new' : ''}${openId === a.cluster_id ? ' open' : ''}">
     <div class="ph">${imgs.length ? `<div class="track">${imgs.map((u, i) => `<img ${i ? 'loading="lazy"' : ''} referrerpolicy="no-referrer" src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-open="${esc(a.cluster_id)}">`).join('')}</div>
       ${imgs.length > 1 ? `<button class="nav prev" data-nav="-1" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-nav="1" aria-label="Następne zdjęcie">›</button>` : ''}
       <span class="count">1 / ${imgs.length}</span>` : '<span class="noph">Brak zdjęć</span>'}
       ${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}</div>
     <button class="card-main" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
     <div class="body">
-      <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div>${grossTxt(a) ? `<div class="ppm" style="color:var(--ink);font-weight:600">${grossTxt(a)}</div>` : ''}</div>
+      <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div></div>
       <span class="who ${lead.is_private ? 'priv' : ''}">${lead.is_private ? 'Prywatne' : 'Agencja'}</span></div>
       <div class="meta">${[String(a.area).replace('.', ',') + ' m²', rooms(a.rooms), floorTxt(a.floor, a.total_floors)].filter(Boolean).join(' · ')}</div>
       <div class="loc"><b>${esc(a.location_label || 'Dzielnica nieznana')}</b><span>${esc(streetOf(a))}</span></div>
       <div class="tags">${tagsOf(a)}</div>
+      ${costMini(a)}
       <div class="foot"><span>${a.mem.length} ${a.mem.length === 1 ? 'ogłoszenie' : 'ogłoszenia'}</span><span>${a.undated ? 'Na liście od ' : 'Dodane '}${d.getDate()}.${String(d.getMonth() + 1).padStart(2, '0')}</span></div>
     </div></button>
     <div class="plinks">${a.mem.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener">${PORTAL[m.portal]} ↗</a>`).join('')}</div>
@@ -410,10 +427,17 @@ function card(a) {
 }
 
 // ---------- detail ----------
-async function openDetail(id) {
-  const a = D.apts.find(x => x.cluster_id === id); if (!a) return;
-  const box = document.getElementById('detail');
+function openDetail(id) {
+  openId = id;
+  document.body.classList.add('has-panel');
+  document.body.style.overflow = narrow() ? 'hidden' : '';
+  render();
+}
+async function drawDetail() {
+  const id = openId, a = D.apts.find(x => x.cluster_id === id);
+  if (!a) { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; return; }
   const draw = (det) => {
+    const box = document.getElementById('detail'); if (!box) return;
     const loadingDet = det === null; det = det || [];
     const imgs = []; for (const d of det) for (const u of d.images || []) if (!imgs.includes(u)) imgs.push(u);
     if (!imgs.length) { const i = a.image_url || a.mem.find(m => m.image_url)?.image_url; if (i) imgs.push(i); }
@@ -468,15 +492,16 @@ async function openDetail(id) {
       if (act === 'close') return closeDetail();
       if (act === 'prev' || act === 'next') track.scrollBy({ left: (act === 'next' ? 1 : -1) * track.clientWidth, behavior: 'smooth' });
       if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
-      if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); draw(det); }
+      if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); }
     };
   };
-  document.body.style.overflow = 'hidden';
-  draw(null);
+  draw(detCache.get(id) || null);
+  if (detCache.has(id)) return;
   const { data } = await sb.from('listing_details').select('listing_id,description,images,features,rent,costs').in('listing_id', a.mem.map(m => m.id));
-  if (document.getElementById('detail').innerHTML) draw(data || []);
+  detCache.set(id, data || []);
+  if (openId === id) draw(detCache.get(id));
 }
-function closeDetail() { document.getElementById('detail').innerHTML = ''; document.body.style.overflow = ''; render(); }
+function closeDetail() { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; render(); }
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail(); });
 
 // ---------- events ----------
@@ -498,9 +523,9 @@ app.addEventListener('click', async e => {
   if (k === 'year') S.year = v;
   if (k === 'sort') S.sort = v;
   if (k === 'show') {
-    if (v === 'all') Object.assign(S, { onlyPriv: false, hidePrimary: false, hidden: false });
+    if (v === 'all') Object.assign(S, { onlyPriv: false, onlyPrimary: false, hidden: false });
     if (v === 'priv') S.onlyPriv = !S.onlyPriv;
-    if (v === 'prim') S.hidePrimary = !S.hidePrimary;
+    if (v === 'prim') S.onlyPrimary = !S.onlyPrimary;
     if (v === 'hidden') S.hidden = !S.hidden;
   }
   S.limit = 30; savePrefs(); render();
