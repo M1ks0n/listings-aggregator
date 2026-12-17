@@ -28,7 +28,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
-from geo import add_points, fetch_trams  # noqa: E402
+from geo import add_points, fetch_trams, mark_precision  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
 from sources import actor_input, estimate_cost, listed_offers, run_actor  # noqa: E402
@@ -67,6 +67,8 @@ def refresh_trams(db, now, max_age_days=7):
 
 def main():
     cfg = json.loads(os.environ["SEARCH_CONFIG"])
+    if os.environ.get("OTODOM_URL") and "otodom" in cfg.get("portals", {}):
+        cfg["portals"]["otodom"]["url"] = os.environ["OTODOM_URL"]  # search link kept as its own secret
     db = Supabase(os.environ["SUPABASE_URL"], os.environ["SUPABASE_SECRET_KEY"])
     token = os.environ.get("APIFY_TOKEN")
     local_dir = os.environ.get("LOCAL_INPUT_DIR")
@@ -153,7 +155,14 @@ def main():
     all_listings.update(touched)
     listings = list(all_listings.values())
 
-    locator = Locator(cfg.get("location"))
+    area = None
+    try:
+        rows = db._req("GET", "map_layers?select=geojson&key=eq.area")
+        area = rows[0]["geojson"] if rows else None
+    except Exception as e:
+        print(f"area not loaded, using the district lists: {type(e).__name__}: {str(e)[:120]}")
+    locator = Locator(cfg.get("location"), area)
+    mark_precision(listings)
     for l in listings:
         status, label = locator.classify(l)
         l["location_status"], l["location_label"] = status, label
