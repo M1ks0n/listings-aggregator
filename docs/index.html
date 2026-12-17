@@ -173,7 +173,7 @@ const detCache = new Map();
 const narrow = () => window.matchMedia('(max-width:999px)').matches;
 
 function loadPrefs() {
-  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30 };
+  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false };
   try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30 }); } catch { return base; }
 }
 function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify(S)); } catch {} }
@@ -368,6 +368,7 @@ function render() {
   if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
   else groups = [{ key: null, items: shown }];
   const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden;
+  const mapMode = S.mode === 'map', filters = !mapMode || S.bar;
   app.innerHTML = `
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
@@ -379,21 +380,29 @@ function render() {
     </div>
   </div></header>
   <div class="bar"><div class="wrap">
-    <div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
+    <div class="row"><b>Układ</b>${chip('Lista', !mapMode, 'mode:list')}${chip('Mapa', mapMode, 'mode:map')}${mapMode ? chip(S.bar ? 'Ukryj filtry' : 'Pokaż filtry', S.bar, 'bar:x') : ''}</div>
+    ${filters ? `<div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
     <div class="row"><b>Rok budowy</b>${chip('Każdy', S.year === 'all', 'year:all')}${chip('1995+', S.year === '1995', 'year:1995')}${chip('Starsze', S.year === 'old', 'year:old')}${chip('Rok nieznany', S.year === 'unk', 'year:unk')}</div>
-    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>
-    <div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>
+    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>` : ''}
+    ${mapMode ? '' : `<div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>`}
   </div></div>
   <main class="wrap">
     <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}</p>
     ${list.length ? '' : '<p class="empty">Brak mieszkań dla tych filtrów.</p>'}
-    ${groups.map(g => `
+    ${mapMode ? '<div id="mapslot"></div>' : groups.map(g => `
       ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
       <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
-    ${list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
+    ${!mapMode && list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
   </main>
   <div id="detail"></div>`;
   if (openId) drawDetail();
+  document.body.classList.toggle('mapmode', mapMode);
+  if (mapMode) {
+    const slot = document.getElementById('mapslot');
+    // the hour in the address makes browsers pick up a new map.js within an hour
+    import('./map.js?v=' + Math.floor(Date.now() / 36e5)).then(m => m.show(slot, list, { sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render }))
+      .catch(() => { slot.innerHTML = '<p class="empty">Nie udało się wczytać mapy. Odśwież stronę.</p>'; });
+  }
 }
 
 function tagsOf(a) {
@@ -555,6 +564,8 @@ app.addEventListener('click', async e => {
   if (k === 'logout') return sb.auth.signOut();
   if (k === 'pw') return renderPassword();
   if (k === 'more') { S.limit += 30; return render(); }
+  if (k === 'mode') S.mode = v;
+  if (k === 'bar') S.bar = !S.bar;
   if (k === 'view') S.view = v;
   if (k === 'year') S.year = v;
   if (k === 'sort') S.sort = v;
