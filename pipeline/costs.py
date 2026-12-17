@@ -67,7 +67,7 @@ SCHEMA = {
 PROMPT = """Jesteś asystentem osoby kupującej mieszkanie. Z ogłoszenia poniżej wyciągnij TYLKO koszty i dodatki, które ogłoszenie podaje wprost. Nie zgaduj.
 
 Zasady:
-- commission (prowizja dla pośrednika płacona przez kupującego): "brak" tylko gdy ogłoszenie mówi wprost, że kupujący nie płaci prowizji (np. "bez prowizji", "0% prowizji", "oferta bezpośrednia, bez pośredników"); "do_zaplaty" gdy pisze, że kupujący płaci prowizję (podaj procent lub kwotę, jeśli są); w innym wypadku "nie_wiadomo". Sam fakt, że wystawia agencja, nie oznacza prowizji.
+- commission (prowizja dla pośrednika płacona przez kupującego): "brak" tylko gdy ogłoszenie mówi wprost, że kupujący nie płaci prowizji (np. "bez prowizji", "0% prowizji", "oferta bezpośrednia, bez pośredników"); "do_zaplaty" gdy pisze, że kupujący płaci prowizję (podaj procent lub kwotę, jeśli są); w innym wypadku "nie_wiadomo". Formułki biura o jego prowizji lub wynagrodzeniu (np. "Nasza prowizja zawiera...", "Biuro pobiera prowizję", "prowizja biura", "wynagrodzenie pośrednika") oznaczają "do_zaplaty", także bez kwoty, chyba że ogłoszenie wyraźnie pisze, że kupujący prowizji nie płaci. Prowizja banku lub kredytu to nie jest prowizja pośrednika. Sam fakt, że wystawia agencja, bez żadnej wzmianki o prowizji, to "nie_wiadomo".
 - storage (komórka lokatorska lub piwnica przypisana do mieszkania) i parking: status "w_cenie" gdy jest wliczony w cenę mieszkania; "obowiazkowa_doplata" tylko gdy ogłoszenie pisze wprost, że trzeba go dokupić (np. "obowiązkowo", "obligatoryjnie", "sprzedaż tylko razem z"); "opcjonalna_doplata" gdy można go dokupić albo podana jest osobna cena bez informacji, że zakup jest obowiązkowy; "brak" tylko gdy ogłoszenie mówi wprost, że go nie ma; "nie_wiadomo" gdy ogłoszenie o nim nie wspomina albo nie wiadomo, czy jest w cenie. Brak wzmianki to "nie_wiadomo", nigdy "brak". Gdy jest dopłata, podaj price_pln (kwota w złotych, "40 tys." = 40000).
 - "w_cenie" także wtedy, gdy ogłoszenie pisze, że piwnica, komórka lub miejsce postojowe przynależy do mieszkania, jest do niego przypisane albo jest do dyspozycji, i nie podaje za to osobnej ceny.
 - kind: rodzaj tego, o czym pisze ogłoszenie. Piwnica to zawsze "piwnica", komórka lokatorska to zawsze "komorka" (nie zamieniaj ich). Gdy ogłoszenie wspomina o piwnicy, komórce lub miejscu postojowym, podaj kind także przy statusie "nie_wiadomo". "nie_dotyczy" tylko wtedy, gdy ogłoszenie w ogóle o tym nie wspomina albo pisze, że tego nie ma.
@@ -147,10 +147,12 @@ def main():
     else:
         q = "costs=is.null&description=not.is.null&order=updated_at.desc&limit=" + str(limit)
     rows = db._req("GET", "listing_details?select=listing_id,description,features&" + q) or []
-    prices = {}
+    prices, private = {}, set()
     if rows:
         idq = ",".join(urllib.parse.quote(f'"{r["listing_id"]}"') for r in rows)
-        prices = {r["id"]: r["price"] for r in db._req("GET", f"listings?select=id,price&id=in.({idq})") or []}
+        found = db._req("GET", f"listings?select=id,price,is_private&id=in.({idq})") or []
+        prices = {r["id"]: r["price"] for r in found}
+        private = {r["id"] for r in found if r.get("is_private")}
     print(f"{len(rows)} listings, models: {models}")
 
     for model in models:
@@ -165,6 +167,9 @@ def main():
             except Exception as e:
                 out, usage, err = None, {}, str(e)[:300]
             ms = int((time.time() - t0) * 1000)
+            if out and r["listing_id"] in private and (out.get("commission") or {}).get("status") == "nie_wiadomo":
+                # an owner's own listing with no word about a commission: nothing to pay
+                out["commission"] = {"status": "brak", "percent": None, "amount_pln": None, "quote": None}
             if out and price:
                 out["gross_pln"], out["gross_incomplete"] = gross(price, out)
             now = dt.datetime.now(dt.timezone.utc).isoformat()

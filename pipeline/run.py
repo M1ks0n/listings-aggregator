@@ -9,6 +9,10 @@ Environment:
   PORTALS               optional, comma separated subset of portals to fetch
   LOCAL_INPUT_DIR       optional, read <portal>.json files instead of calling Apify (tests)
 
+Nieruchomosci-online: the results page is read directly (free) and the scraper is paid only
+for listings that are not in the database yet; when the page cannot be read, the portal is
+fetched the usual way.
+
 Catch-up: when every listing a portal returned was new (so more new ones were probably
 left out), the same run fetches that portal once more with "catchup_items" (default 40).
 """
@@ -26,7 +30,7 @@ from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
-from sources import actor_input, estimate_cost, run_actor  # noqa: E402
+from sources import actor_input, estimate_cost, listed_offers, run_actor  # noqa: E402
 
 
 def parse_ts(s):
@@ -66,11 +70,23 @@ def main():
         if only and portal not in only or not pcfg.get("enabled", True):
             continue
         max_items = override or pcfg.get("max_items", 20)
-        note, ok = None, True
+        note, ok, list_mode = None, True, False
         try:
+            raw = None
             if local_dir:
                 raw = json.loads((Path(local_dir) / f"{portal}.json").read_text(encoding="utf-8"))
-            else:
+            elif portal == "nol" and pcfg.get("list_check", True) and not override:
+                try:
+                    listed = listed_offers(pcfg["url"])
+                    fresh = [u for i, u in listed if f"nol:{i}" not in existing][:pcfg.get("max_new", 15)]
+                    raw = run_actor(token, pcfg["actor"],
+                                    {"startUrls": [{"url": u} for u in fresh], "maxItems": len(fresh),
+                                     "extractDetails": True},
+                                    round(estimate_cost(portal, len(fresh)) * 1.5, 3)) if fresh else []
+                    list_mode, note = True, f"lista: {len(listed)} ofert, nowych {len(fresh)}"
+                except Exception as e:
+                    raw, note = None, f"lista niedostepna ({type(e).__name__}: {str(e)[:80]}), pobrano zwykla droga"
+            if raw is None:
                 last = parse_ts(db.last_run_at(portal)) if portal == "olx" else None
                 inp = actor_input(portal, pcfg, max_items, last)
                 cap = pcfg.get("max_charge_usd", round(estimate_cost(portal, max_items) * 1.5, 3))
@@ -80,10 +96,10 @@ def main():
         rows = normalize(portal, raw)
         new = [r for r in rows if r["id"] not in existing]
         known_from_portal = any(r["portal"] == portal for r in existing.values())
-        fetched, cost = len(raw), (0 if local_dir else estimate_cost(portal, len(raw)))
+        fetched, cost = len(raw), (0 if local_dir or (list_mode and not raw) else estimate_cost(portal, len(raw)))
 
         def all_new():
-            return (ok and portal != "olx" and rows and len(raw) >= max_items
+            return (ok and portal != "olx" and not list_mode and rows and len(raw) >= max_items
                     and not (len(rows) - len(new)) and known_from_portal)
 
         catchup = pcfg.get("catchup_items", 40)
