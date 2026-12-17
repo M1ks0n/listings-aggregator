@@ -11,13 +11,13 @@ const STYLE = `
 .mapbox{height:max(420px,calc(100dvh - 170px));border:1px solid var(--line);border-radius:14px;overflow:hidden;background:#E5E7EB;position:relative;z-index:0}
 .mapbox .leaflet-container{height:100%;font:inherit}
 .pinwrap{overflow:visible}
-.pin{position:absolute;left:0;top:0;transform:translate(-50%,calc(-100% - 7px));white-space:nowrap;background:#fff;color:var(--ink);border:1.5px solid var(--ink);border-radius:8px;padding:3px 7px;font-size:12.5px;font-weight:600;line-height:1.25;box-shadow:0 2px 6px rgba(0,0,0,.25);cursor:pointer}
+.pin{position:absolute;left:0;top:0;transform:translate(-50%,calc(-100% - 7px));white-space:nowrap;background:#fff;color:var(--ink);border:2px solid var(--ink);border-radius:8px;padding:3px 7px;font-size:12.5px;font-weight:600;line-height:1.25;box-shadow:0 2px 6px rgba(0,0,0,.25);cursor:pointer}
 .pin:after{content:"";position:absolute;left:50%;bottom:-7px;margin-left:-6px;border:6px solid transparent;border-bottom:0;border-top-color:var(--ink)}
 .pin.priv{border-left:6px solid #E8853A}
 .pin.new{background:var(--blue);border-color:var(--blue);color:#fff}.pin.new:after{border-top-color:var(--blue)}
 .pin.fav{background:#FFF1E6;border-color:#C2570C;color:#8A3B06}.pin.fav:after{border-top-color:#C2570C}
 .pin.hid{background:#EEF0F3;border-color:#6B7280;color:#4B5563}.pin.hid:after{border-top-color:#6B7280}
-.pin.approx{transform:translate(-50%,-50%);border-style:dashed}.pin.approx:after{display:none}
+.pin.approx{transform:translate(-50%,-50%);border-style:dashed;border-width:2.5px;border-radius:14px}.pin.approx:after{display:none}
 .pin.sel{outline:3px solid #111;outline-offset:2px;z-index:5}
 .mcl{background:var(--ink);color:#fff;border-radius:50%;width:38px;height:38px;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:14px;border:3px solid #fff;box-shadow:0 2px 6px rgba(0,0,0,.3)}
 .mini{width:230px;cursor:pointer;font-size:13px;display:flex;flex-direction:column;gap:4px}
@@ -91,7 +91,7 @@ async function boot() {
   legend.onAdd = () => {
     const d = L.DomUtil.create('div', 'maplegend');
     d.innerHTML = '<div><i style="width:14px;height:9px;border:1.5px solid #16181D;border-radius:3px;background:#fff"></i>lokalizacja z ulicą</div>'
-      + '<div><i style="width:12px;height:12px;border:1.5px dashed #16181D;border-radius:50%"></i>lokalizacja przybliżona</div>'
+      + '<div><i style="width:12px;height:12px;border:2px dashed #16181D;border-radius:4px"></i>lokalizacja przybliżona (okrąg po wskazaniu)</div>'
       + '<div><i style="width:14px;height:0;border-top:3px solid #D4111E"></i>tramwaj</div>'
       + '<div><i style="width:14px;height:0;border-top:3px solid #1D4ED8"></i>mój obszar</div>';
     return d;
@@ -151,24 +151,34 @@ function mini(a) {
   </div>`;
 }
 
+// the circle of a rough location is drawn only for the apartment being pointed at or opened
+function ring(a) {
+  const L = window.L;
+  circles.clearLayers();
+  if (!a || a.geo_precision !== 'approx') return;
+  for (const st of [{ color: '#fff', weight: 5, opacity: .85, fill: false }, { color: '#16181D', weight: 2, dashArray: '6 6', fillOpacity: .08 }])
+    L.circle([a.lat, a.lon], { radius: a.geo_radius || 500, pane: 'approx', interactive: false, ...st }).addTo(circles);
+}
+
 function draw(list) {
   const L = window.L;
-  group.clearLayers(); circles.clearLayers();
+  group.clearLayers();
   const on = list.filter(a => a.lat != null && a.lon != null && (a.geo_precision === 'exact' || a.geo_precision === 'approx'));
   const off = list.filter(a => !on.includes(a));
-  const markers = [];
+  const markers = [], sel = on.find(a => ctx.openId() === a.cluster_id);
+  ring(sel);
   for (const a of on) {
     const approx = a.geo_precision === 'approx';
     const cls = [approx ? 'approx' : '', a.reject_reason ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
       a.priv ? 'priv' : '', ctx.openId() === a.cluster_id ? 'sel' : ''].join(' ');
-    if (approx) L.circle([a.lat, a.lon], { radius: a.geo_radius || 500, pane: 'approx', interactive: false, color: '#fff', weight: 4, opacity: .75, fill: false }).addTo(circles);
-    if (approx) L.circle([a.lat, a.lon], { radius: a.geo_radius || 500, pane: 'approx', interactive: false, color: '#16181D', weight: 1.5, dashArray: '5 6', fillOpacity: .06 }).addTo(circles);
     const m = L.marker([a.lat, a.lon], { icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin ${cls}">${label(a)}</div>` }), keyboard: false });
     if (ctx.narrow()) {
       m.bindPopup(() => mini(a), { maxWidth: 260, autoPanPadding: [20, 20] });
-      m.on('popupopen', e => { const el = e.popup.getElement().querySelector('.mini'); if (el) el.onclick = () => ctx.open(a.cluster_id); });
+      m.on('popupclose', () => ring(sel));
+      m.on('popupopen', e => { ring(a); const el = e.popup.getElement().querySelector('.mini'); if (el) el.onclick = () => ctx.open(a.cluster_id); });
     } else {
       m.bindTooltip(() => mini(a), { direction: 'top', offset: [0, approx ? -14 : -34], opacity: 1, className: 'minitip' });
+      m.on('mouseover', () => ring(a)); m.on('mouseout', () => ring(sel));
       m.on('click', () => ctx.open(a.cluster_id));
     }
     markers.push(m);
