@@ -78,6 +78,7 @@ async function boot() {
   map = L.map(box, { zoomControl: true, maxZoom: 19, minZoom: 10 }).setView(view.c || KRAKOW, view.z || 12);
   fitted = !!view.c;
   for (const [name, z] of [['area', 410], ['approx', 420], ['trams', 430]]) { map.createPane(name).style.zIndex = z; map.getPane(name).style.pointerEvents = 'none'; }
+  map.createPane('stops').style.zIndex = 450; // above the tram lines, still clickable for the stop name
   const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
   const orto = L.tileLayer.wms(ORTO, { layers: 'Raster', format: 'image/jpeg', version: '1.1.1', maxZoom: 19, attribution: 'Ortofotomapa: <a href="https://www.geoportal.gov.pl">GUGiK</a>' });
   (view.base === 'orto' ? orto : osm).addTo(map);
@@ -93,6 +94,7 @@ async function boot() {
     d.innerHTML = '<div><i style="width:14px;height:9px;border:1.5px solid #16181D;border-radius:3px;background:#fff"></i>lokalizacja z ulicą</div>'
       + '<div><i style="width:12px;height:12px;border:2px dashed #16181D;border-radius:4px"></i>lokalizacja przybliżona (okrąg po wskazaniu)</div>'
       + '<div><i style="width:14px;height:0;border-top:3px solid #D4111E"></i>tramwaj</div>'
+      + '<div><i style="width:10px;height:10px;border:2px solid #16181D;border-radius:50%;background:#FACC15"></i>przystanek (po przybliżeniu)</div>'
       + '<div><i style="width:14px;height:0;border-top:3px solid #1D4ED8"></i>mój obszar</div>';
     return d;
   };
@@ -121,7 +123,7 @@ function addLayer(key, gj) {
     const track = L.geoJSON(gj, { ...kind('track'), style: { color: '#D4111E', weight: 3.5 } });
     const built = L.geoJSON(gj, { ...kind('construction'), style: { color: '#D4111E', weight: 3.5, dashArray: '3 8' } });
     stops = L.geoJSON(gj, { filter: f => f.properties.kind === 'stop',
-      pointToLayer: (f, ll) => L.circleMarker(ll, { radius: 4.5, color: '#D4111E', weight: 2, fillColor: '#fff', fillOpacity: 1 }).bindTooltip(f.properties.name, { direction: 'top' }) });
+      pointToLayer: (f, ll) => L.circleMarker(ll, { pane: 'stops', radius: 5.5, color: '#16181D', weight: 2, fillColor: '#FACC15', fillOpacity: 1 }).bindTooltip(f.properties.name, { direction: 'top' }) });
     tramGroup = L.layerGroup([casing, track, built]);
     overlay('Tramwaje', tramGroup);
     syncStops();
