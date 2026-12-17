@@ -14,10 +14,13 @@ from normalize import PORTAL_ORDER
 
 RANK = {"exact": 0, "approx": 1, "area": 2}
 OVERPASS = "https://overpass-api.de/api/interpreter"
-# every tram track and stop in and around Krakow, also tracks under construction
+# every tram track and stop in Krakow, also tracks under construction and lines OpenStreetMap
+# marks as temporarily out of use (e.g. during a renovation; drawn like the other tracks)
 TRAM_QUERY = """[out:json][timeout:90];
 area["name"="Kraków"]["admin_level"="8"]->.a;
 (way["railway"="tram"]["service"!~"yard|siding"](area.a);
+ way["railway"="disused"]["disused"="tram"](area.a);
+ way["disused:railway"="tram"](area.a);
  way["railway"="construction"]["construction"="tram"](area.a);
  node["railway"="tram_stop"](area.a););
 out geom;"""

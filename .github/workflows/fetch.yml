@@ -34,6 +34,7 @@ jobs:
       - name: Run pipeline
         env:
           SEARCH_CONFIG: ${{ secrets.SEARCH_CONFIG }}
+          OTODOM_URL: ${{ secrets.OTODOM_URL }}
           APIFY_TOKEN: ${{ secrets.APIFY_TOKEN }}
           SUPABASE_URL: ${{ secrets.SUPABASE_URL }}
           SUPABASE_SECRET_KEY: ${{ secrets.SUPABASE_SECRET_KEY }}
