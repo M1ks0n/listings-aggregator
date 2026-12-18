@@ -11,6 +11,9 @@ Environment:
 
 Links added by hand on the page (manual_adds) are fetched in every run; PORTALS=manual fetches only them.
 
+Full runs also read the pages of known listings for free (check.py): price changes, listings gone from
+the portal and listings back again go to price_history, next to "added" for every new listing.
+
 List mode (Otodom, Gratka, Adresowo, Nieruchomosci-online): the results page is read directly
 (free) and the scraper is paid only for listings that are not in the database yet; when the page
 cannot be read, the portal is fetched the usual way. "list_check": false in a portal's config
@@ -30,6 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db import Supabase, details_row, listing_row  # noqa: E402
+from check import check_pages  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
 from geo import add_points, add_tram_distance, fetch_trams, mark_precision  # noqa: E402
 from location import Locator  # noqa: E402
@@ -203,6 +207,50 @@ def main():
     all_listings.update(touched)
     listings = list(all_listings.values())
 
+    events = []  # rows for price_history
+
+    def event(l, kind, price, at=run_started):
+        events.append({"listing_id": l["id"], "at": str(at), "event": kind, "price": price, "source": "tracker"})
+
+    def moved(a, b):
+        return a is not None and b is not None and abs(float(a) - float(b)) >= 1
+
+    for l in listings:
+        old = existing.get(l["id"])
+        if not old:
+            event(l, "added", l.get("price"), l.get("posted_at") or l.get("first_seen") or run_started)
+        elif l["id"] in touched:  # seen again in a search or in the queue
+            l["checked_at"] = run_started
+            if moved(old.get("price"), l.get("price")):
+                event(l, "price", l["price"])
+            if old.get("status") == "ended":
+                l["status"], l["ended_at"] = "active", None
+                event(l, "resumed", l.get("price"))
+    if not local_dir and not only:
+        try:
+            checked = check_pages([l for l in listings if l["id"] in existing and l["id"] not in touched], now)
+            counts = {}
+            for l, state, price in checked:
+                l["checked_at"] = run_started
+                counts[state] = counts.get(state, 0) + 1
+                if state == "ended" and l.get("status") != "ended":
+                    l["status"], l["ended_at"] = "ended", run_started
+                    event(l, "ended", l.get("price"))
+                elif state == "active":
+                    if l.get("status") == "ended":
+                        l["status"], l["ended_at"] = "active", None
+                        event(l, "resumed", price or l.get("price"))
+                    if moved(l.get("price"), price):
+                        l["prev_price"], l["price"] = l["price"], price
+                        event(l, "price", price)
+            if checked:
+                run_log.append({"portal": "check", "fetched": len(checked), "new_listings": 0, "est_cost_usd": 0,
+                                "note": ", ".join(f"{k or 'nieczytelne'}: {v}" for k, v in sorted(counts.items(), key=str))
+                                + f"; zdarzen: {sum(1 for e in events if e['event'] != 'added')}",
+                                "ok": False, "started_at": run_started})
+        except Exception as e:
+            print(f"page check failed: {type(e).__name__}: {str(e)[:150]}")
+
     area = None
     try:
         rows = db._req("GET", "map_layers?select=geojson&key=eq.area")
@@ -228,6 +276,12 @@ def main():
             changed.append(row)
     db.upsert("listings", changed, "id")
     db.upsert("listing_details", list({d["listing_id"]: d for d in details}.values()), "listing_id", batch=100)
+    if events:
+        try:
+            db.upsert("price_history", list({(e["listing_id"], e["at"], e["event"]): e for e in events}.values()),
+                      "listing_id,at,event")
+        except Exception as e:
+            print(f"price_history not saved: {type(e).__name__}: {str(e)[:150]}")
 
     max_price, min_area = search_limits(cfg)
     clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000), max_price, min_area)

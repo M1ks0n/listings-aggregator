@@ -147,6 +147,13 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .queue .qi.err small{color:#9B1C1C}
 .addbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;max-width:640px}
 .addbox p{margin:0}
+.hist{width:100%;border-collapse:collapse;font-size:14px}
+.hist th{text-align:left;font-size:12px;color:var(--muted);font-weight:600;padding:0 8px 6px 0}
+.hist td{padding:8px 8px 8px 0;border-top:1px solid #EEF0F3;vertical-align:top}
+.hist td:last-child{text-align:right;white-space:nowrap;padding-right:0}
+.hist small{color:var(--muted);display:block}
+.hist .down{color:#166534}.hist .up{color:#9B1C1C}
+.hist tr.more{display:none}.hist.open tr.more{display:table-row}
 [hidden]{display:none!important}
 @media (max-width:640px){.wrap{padding:0 14px}.row>b{min-width:100%}.kv{grid-template-columns:1fr 1fr}}
 </style>
@@ -162,7 +169,7 @@ import { makeAuth } from './auth.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
 const PORTAL = { otodom: 'Otodom', olx: 'OLX', adresowo: 'Adresowo', nol: 'Nieruchomosci-online', gratka: 'Gratka' };
-const REASON = { 'parter': 'Parter', 'poza obszarem': 'Poza obszarem', 'podejrzana cena za m2': 'Podejrzana cena za m²', 'poza filtrem': 'Poza filtrem (cena lub metraż)' };
+const REASON = { 'nieaktualne': 'Nieaktualne', 'parter': 'Parter', 'poza obszarem': 'Poza obszarem', 'podejrzana cena za m2': 'Podejrzana cena za m²', 'poza filtrem': 'Poza filtrem (cena lub metraż)' };
 const MONTHS = ['stycznia','lutego','marca','kwietnia','maja','czerwca','lipca','sierpnia','września','października','listopada','grudnia'];
 const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -264,14 +271,17 @@ async function loadData() {
 }
 async function loadDataInner() {
   app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
-  const [cl, li, fl, ru, co, qu] = await Promise.all([
+  const [cl, li, fl, ru, co, qu, ph] = await Promise.all([
     sb.from('clusters').select('*'),
-    sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title').limit(10000),
+    sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title,status,ended_at').limit(10000),
     sb.from('flags').select('listing_id,kind'),
     sb.from('runs').select('started_at,ok').order('started_at', { ascending: false }).limit(20),
     sb.from('listing_details').select('listing_id,costs,images').limit(10000),
     sb.from('manual_adds').select('id,url,portal,key,status,note,listing_id,created_at,done_at').order('created_at', { ascending: false }).limit(50),
+    sb.from('price_history').select('listing_id,at,event,price,source').order('at').limit(20000),
   ]);
+  const H = {}; // listing id -> its timeline, oldest first
+  for (const e of (ph.error ? [] : ph.data || [])) (H[e.listing_id] ||= []).push(e);
   const err = cl.error || li.error || fl.error || ru.error || co.error;
   if (err) { app.innerHTML = `<p class="empty">Błąd: ${esc(err.message)}</p>`; return; }
   if (!cl.data.length && !li.data.length) {
@@ -298,6 +308,8 @@ async function loadDataInner() {
       images: (() => { const out = []; for (const m of mem) for (const u of imagesBy[m.id] || []) if (!out.includes(u)) out.push(u); if (!out.length) { const u = c.image_url || mem.find(m => m.image_url)?.image_url; if (u) out.push(u); } return out; })(),
       undated: !c.posted_at,
       hid: !!c.reject_reason && !c.manual, // added by hand: shown even when a filter would hide it
+      hist: mem.flatMap(m => (H[m.id] || []).map(e => ({ ...e, portal: m.portal }))).sort((x, y) => x.at < y.at ? 1 : -1),
+      drop: priceMove(mem.find(m => m.id === c.lead_listing_id) || mem[0], H),
       dayKey: localDay(c.posted_at || c.first_seen),
       isNewFlat: newMem.length > 0 && firstSeen >= lastStart - 1000,
       newPortals: [...new Set(newMem.map(m => m.portal))],
@@ -421,7 +433,7 @@ function mainHtml(list) {
   // keep the page as tall as it was, so a redraw does not make the browser jump to the top
   const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
   return `
-    <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych i odrzuconych)` : `${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
+    <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych i odrzuconych)` : `${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: nieaktualne, poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
     ${q ? '' : queueHtml()}
     ${list.length ? '' : isLink(q) ? addHtml(q) : `<p class="empty">${!q ? 'Brak mieszkań dla tych filtrów.' : 'Brak wyników.'}</p>`}
     ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
@@ -476,11 +488,37 @@ function render() {
   drawMap(list);
 }
 
+// change of a listing's price against the first price known for it (Otodom: since it was published)
+function priceMove(l, H) {
+  const first = (H[l?.id] || []).find(e => e.price != null);
+  return first && l.price != null && Math.abs(l.price - first.price) >= 1 ? l.price - first.price : 0;
+}
+const EVENT = { added: 'Dodanie ogłoszenia', price: 'Zmiana ceny', ended: 'Zakończenie ogłoszenia', resumed: 'Wznowienie ogłoszenia' };
+const dmy = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'numeric', year: 'numeric' }); };
+function histHtml(a) {
+  if (!a.hist.length) return '';
+  const many = new Set(a.hist.map(e => e.portal)).size > 1, SHOWN = 6;
+  const rows = a.hist.map((e, i) => {
+    // difference against the previous price of the same listing
+    const prev = e.event === 'price' ? a.hist.slice(i + 1).find(x => x.listing_id === e.listing_id && x.price != null) : null;
+    const d = prev && e.price != null ? e.price - prev.price : 0;
+    const price = e.event === 'added' || e.event === 'price' ? zl(e.price) : '-';
+    return `<tr class="${i >= SHOWN ? 'more' : ''}"><td>${dmy(e.at)}</td><td>${EVENT[e.event] || e.event}${many ? `<small>${PORTAL[e.portal]}</small>` : ''}</td>
+      <td>${price}${d ? `<small class="${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼ −' : '▲ +'}${zl(Math.abs(d))}</small>` : ''}</td></tr>`;
+  }).join('');
+  const fromOtodom = a.hist.some(e => e.source === 'otodom');
+  return `<div class="sec"><h3>Historia ogłoszeń</h3>
+    <table class="hist" id="hist"><thead><tr><th>Data</th><th>Zmiana</th><th style="text-align:right">Cena</th></tr></thead><tbody>${rows}</tbody></table>
+    ${a.hist.length > SHOWN ? `<button class="link" data-act="hist">Pokaż całą historię (${a.hist.length})</button>` : ''}
+    <p class="msg" style="margin:0">${fromOtodom ? 'Ogłoszenia z Otodom: historia z portalu od dodania. ' : ''}Pozostałe zmiany widzi agregator od 16.12.2026, sprawdzając ogłoszenia raz dziennie.</p></div>`;
+}
+
 function tagsOf(a) {
   const t = [];
   if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
   if (isFlag(a, 'rejected')) t.push(['Odrzucone', '']);
   if (a.manual) t.push(['Dodane ręcznie', 'blue']);
+  if (a.drop) t.push([(a.drop < 0 ? 'Obniżka ' : 'Podwyżka ') + zl(Math.abs(a.drop)), a.drop < 0 ? 'green' : 'amber']);
   if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
   if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
   t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
@@ -619,7 +657,8 @@ async function drawDetail() {
         <p class="msg" style="margin:0">${esc(streetOf(a))}, ${esc(a.location_label || 'Kraków')}${a.geo_precision === 'approx' ? ' · lokalizacja przybliżona, okrąg ok. ' + (a.geo_radius || 500) + ' m' : ` · <a href="https://www.google.com/maps/search/?api=1&query=${a.lat},${a.lon}" target="_blank" rel="noopener">Google Maps ↗</a>`}</p>`
         : `<p class="msg" style="margin:0">Portal podał tylko dzielnicę (${esc(a.location_label || 'nieznana')}), więc nie ma czego zaznaczyć na mapie.</p>`}</div>
       <div class="sec"><h3>Ogłoszenia tego mieszkania</h3><div class="lst">${a.mem.map(m => `
-        <a href="${esc(m.url)}" target="_blank" rel="noopener"><span><b>${PORTAL[m.portal]}</b> <small>${m.is_private ? 'prywatnie' : esc(m.agency || 'agencja')}</small></span><span>${zl(m.price)}${m.prev_price && m.prev_price > m.price ? ` <small>(było ${zl(m.prev_price)})</small>` : ''}</span></a>`).join('')}</div></div>
+        <a href="${esc(m.url)}" target="_blank" rel="noopener"><span><b>${PORTAL[m.portal]}</b> <small>${m.is_private ? 'prywatnie' : esc(m.agency || 'agencja')}</small></span><span>${m.status === 'ended' ? '<small>zakończone</small> ' : ''}${zl(m.price)}${m.prev_price && m.prev_price > m.price ? ` <small>(było ${zl(m.prev_price)})</small>` : ''}</span></a>`).join('')}</div></div>
+      ${histHtml(a)}
       ${best ? `<div class="sec"><h3>Opis</h3><div class="desc clip" id="desc">${esc(best.description)}</div><button class="link" data-act="desc">Pokaż cały opis</button></div>` : ''}
       ${feats.length ? `<div class="sec"><h3>Cechy z portali</h3><div class="tags">${feats.map(f => `<span class="tag">${esc(f.replace(/_types?::/g, ' ').replace(/::/g, ' '))}</span>`).join('')}</div></div>` : ''}
     </aside>`;
@@ -632,6 +671,7 @@ async function drawDetail() {
       if (act === 'share') return shareOffer(a);
       if (act === 'zoom') return openLightbox(imgs, track ? Math.round(track.scrollLeft / track.clientWidth) : 0);
       if (act === 'prev' || act === 'next') slide(track, act === 'next' ? 1 : -1);
+      if (act === 'hist') { const t = document.getElementById('hist'); t.classList.toggle('open'); e.target.textContent = t.classList.contains('open') ? 'Zwiń historię' : `Pokaż całą historię (${a.hist.length})`; }
       if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
       if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); }
     };
