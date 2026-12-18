@@ -55,7 +55,7 @@ function criteriaHtml(rows) {
   const general = [c.max_price ? 'Cena do ' + zl(c.max_price) : null, c.min_area ? 'Powierzchnia od ' + String(c.min_area).replace('.', ',') + ' m²' : null, ...(n.general || [])];
   const portals = (c.portals || Object.keys(n.portals || {}).map(p => ({ portal: p, name: PORTAL[p] || p })))
     .map(p => `<b>${esc(p.name || PORTAL[p.portal] || p.portal)}</b><span>${esc((n.portals || {})[p.portal] || '')}${p.url ? ` · <a href="${esc(p.url)}" target="_blank" rel="noopener noreferrer">wyszukiwanie na portalu ↗</a>` : ''}</span>`).join('');
-  const area = c.area || [];
+  const area = [...(c.area || [])].sort((a, b) => a.district.localeCompare(b.district, 'pl'));
   const areaHtml = area.length ? `<div class="pt">${area.map(d => `<b>${esc(d.district)}</b><span>${d.estates.length ? esc(d.estates.join(', ')) : 'cała dzielnica'}</span>`).join('')}</div>`
     : '<p class="msg" style="margin:0">Lista osiedli pojawi się po najbliższym pobraniu.</p>';
   const hidden = [c.min_price_per_m2 ? `Cena poniżej ${zl(c.min_price_per_m2)}/m² (podejrzana)` : null, ...(n.hidden || [])];
