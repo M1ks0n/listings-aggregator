@@ -38,9 +38,19 @@ def offer_key(portal, url):
     """The part of a listing link that stays the same when its title changes (None when unknown)."""
     path = (url or "").split("?")[0].split("#")[0].rstrip("/")
     pattern = {"otodom": r"-(ID[0-9A-Za-z]+)$", "gratka": r"/o[bi]/(\d+)$", "adresowo": r"-([a-z0-9]+)$",
-               "nol": r"/(\d{6,9})\.html$"}.get(portal)
+               "nol": r"/(\d{6,9})\.html$", "olx": r"-(ID[0-9A-Za-z]+)\.html$"}.get(portal)
     m = re.search(pattern, path) if pattern else None
     return m.group(1) if m else None
+
+
+HOSTS = {"otodom.pl": "otodom", "olx.pl": "olx", "gratka.pl": "gratka", "adresowo.pl": "adresowo",
+         "nieruchomosci-online.pl": "nol"}
+
+
+def portal_of(url):
+    """Portal of a listing link (None for other sites)."""
+    m = re.match(r"https://([a-z0-9-]+\.)*([a-z0-9-]+\.pl)/", (url or "").strip().lower())
+    return HOSTS.get(m.group(2)) if m else None
 
 
 def listed_offers(portal, search_url, timeout_s=40):
