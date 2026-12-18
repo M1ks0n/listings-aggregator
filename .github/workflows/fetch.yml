@@ -2,11 +2,13 @@ name: fetch listings
 
 on:
   schedule:
-    # times in UTC: 06:23 and 14:23; GitHub starts scheduled jobs 30-50 minutes late, so the fetch lands
-    # at about 08:00 and 16:00 in Warsaw (winter time; in summer time an hour later, 09:00 and 17:00).
+    # times in UTC: 06:23, 10:23, 14:23 and 18:23; GitHub starts scheduled jobs 30-50 minutes late, so the
+    # fetch lands at about 08:00, 12:00, 16:00 and 20:00 in Warsaw (winter time; in summer time an hour later).
     # keep in sync with RUN_SLOTS_UTC in docs/index.html
     - cron: "23 6 * * *"
+    - cron: "23 10 * * *"
     - cron: "23 14 * * *"
+    - cron: "23 18 * * *"
   workflow_dispatch:
     inputs:
       max_items:
