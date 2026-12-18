@@ -8,7 +8,7 @@ LISTING_COLUMNS = [
     "rooms_min", "floor", "total_floors", "build_year", "market", "is_private", "agency",
     "district_raw", "street", "lat", "lon", "geo_exact", "location_status", "location_label",
     "reject_reason", "image_url", "image_count", "posted_at", "first_seen", "last_seen",
-    "cluster_id", "loc_text",
+    "cluster_id", "loc_text", "manual",
 ]
 
 
@@ -61,4 +61,6 @@ def details_row(d, now):
 
 
 def listing_row(d):
-    return {k: d.get(k) for k in LISTING_COLUMNS}
+    row = {k: d.get(k) for k in LISTING_COLUMNS}
+    row["manual"] = bool(d.get("manual"))
+    return row
