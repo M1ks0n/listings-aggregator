@@ -137,6 +137,8 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .lb .nav{top:50%;transform:translateY(-50%)}.lb .prev{left:14px}.lb .next{right:14px}
 .lb .x{top:calc(12px + env(safe-area-inset-top));right:14px;font-size:18px}
 .lb .count{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:5px 10px;border-radius:8px}
+.ibtn{width:24px;height:24px;border-radius:50%;border:1.5px solid #6B7280;background:none;color:#C9CED6;font:600 13px/1 Georgia,serif;font-style:italic;cursor:pointer;vertical-align:middle;margin-left:8px;position:relative;top:-3px;display:inline-flex;align-items:center;justify-content:center;padding:0}
+.ibtn:hover{border-color:#fff;color:#fff}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-size:14px;z-index:50;max-width:calc(100% - 28px);box-shadow:0 6px 20px rgba(0,0,0,.3);overflow-wrap:anywhere}
 @media (max-width:520px){.panel .head .icon-btn{padding:0 9px}.panel .head .lbl{display:none}}
 .queue{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 16px;display:flex;flex-direction:column;gap:8px}
@@ -466,7 +468,7 @@ function render() {
   const main = mainHtml(list);
   app.innerHTML = `
   <header class="top"><div class="wrap">
-    <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
+    <div><h1>Mieszkania Kraków<button class="ibtn" data-act="crit" aria-label="Kryteria wyszukiwania" title="Kryteria wyszukiwania">i</button></h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
     <div class="stats">
       <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}<br>${nextRun()}</span></div>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
@@ -728,6 +730,10 @@ document.addEventListener('keydown', e => {
   if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail();
 });
 
+// search criteria (the "i" next to the title): code in criteria.js, data from the database after login
+const showCriteria = () => import('./criteria.js?v=' + Math.floor(Date.now() / 36e5)).then(m => m.show({ sb, esc, zl, hhmm, PORTAL, RUN_SLOTS_UTC,
+  toMap: () => { S.mode = 'map'; savePrefs(); render(); window.scrollTo(0, 0); } })).catch(() => toast('Nie udało się otworzyć kryteriów. Odśwież stronę.'));
+
 // ---------- events ----------
 app.addEventListener('click', async e => {
   const nav = e.target.closest('[data-nav]');
@@ -743,6 +749,7 @@ app.addEventListener('click', async e => {
   const [k, v] = act.split(':');
   if (k === 'logout') return sb.auth.signOut();
   if (k === 'pw') return renderPassword();
+  if (k === 'crit') return showCriteria();
   if (k === 'more') { S.limit += 30; return render(); }
   if (k === 'q') S.q = '';
   if (k === 'qadd') return addToQueue();
