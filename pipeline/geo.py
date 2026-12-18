@@ -6,6 +6,8 @@ Portals do not say how precise their coordinates are, so the level is estimated:
   area   - only the district (or just the city) is known: not drawn on the map
 """
 import json
+import math
+import re
 import urllib.parse
 import urllib.request
 
@@ -72,6 +74,32 @@ def add_points(clusters, listings):
         groups.setdefault(l["cluster_id"], []).append(l)
     for c in clusters:
         c["lat"], c["lon"], c["geo_precision"], c["geo_radius"] = apartment_point(groups[c["cluster_id"]])
+
+
+def _metres(lat1, lon1, lat2, lon2):
+    """Distance in a straight line between two points, in metres."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    h = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lon2 - lon1) / 2) ** 2
+    return 6371000 * 2 * math.asin(math.sqrt(h))
+
+
+def add_tram_distance(clusters, trams):
+    """Adds tram_m (metres in a straight line) and tram_stop (name of the nearest stop).
+
+    Only for apartments with an exact point; for rough locations the number would be a guess.
+    Without the tram layer nothing is set, so the values already stored stay as they are.
+    """
+    stops = [(f["geometry"]["coordinates"][1], f["geometry"]["coordinates"][0], f["properties"].get("name"))
+             for f in (trams or {}).get("features", []) if f.get("properties", {}).get("kind") == "stop"]
+    if not stops:
+        return
+    for c in clusters:
+        c["tram_m"], c["tram_stop"] = None, None
+        if c.get("geo_precision") != "exact" or c.get("lat") is None or c.get("lon") is None:
+            continue
+        dist, name = min(((_metres(c["lat"], c["lon"], la, lo), n) for la, lo, n in stops), key=lambda x: x[0])
+        # stop names carry a platform number ("Rondo Mogilskie 02"), which says nothing to a reader
+        c["tram_m"], c["tram_stop"] = int(round(dist)), re.sub(r"\s+\d{2}$", "", name or "") or None
 
 
 def fetch_trams(timeout_s=120):

@@ -29,7 +29,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
-from geo import add_points, fetch_trams, mark_precision  # noqa: E402
+from geo import add_points, add_tram_distance, fetch_trams, mark_precision  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
 from sources import LIST_PORTALS, actor_input, estimate_cost, listed_offers, offer_key, run_actor  # noqa: E402
@@ -213,6 +213,11 @@ def main():
     max_price, min_area = search_limits(cfg)
     clusters = build_clusters(listings, assignment, cfg.get("min_price_per_m2", 7000), max_price, min_area)
     add_points(clusters, listings)
+    try:  # distance to the nearest tram stop, from the tram layer kept for the map
+        rows = db._req("GET", "map_layers?select=geojson&key=eq.trams")
+        add_tram_distance(clusters, rows[0]["geojson"] if rows else None)
+    except Exception as e:
+        print(f"tram distance not counted: {type(e).__name__}: {str(e)[:120]}")
     for c in clusters:
         c["updated_at"] = run_started
     db.upsert("clusters", clusters, "cluster_id")
