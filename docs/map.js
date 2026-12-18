@@ -171,7 +171,7 @@ function draw(list) {
   ring(sel);
   for (const a of on) {
     const approx = a.geo_precision === 'approx';
-    const cls = [approx ? 'approx' : '', a.reject_reason ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
+    const cls = [approx ? 'approx' : '', ctx.hidden(a) ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
       a.priv ? 'priv' : '', ctx.openId() === a.cluster_id ? 'sel' : ''].join(' ');
     const m = L.marker([a.lat, a.lon], { icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin ${cls}">${label(a)}</div>` }), keyboard: false });
     if (ctx.narrow()) {
