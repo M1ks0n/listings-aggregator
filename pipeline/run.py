@@ -74,6 +74,10 @@ def main():
     local_dir = os.environ.get("LOCAL_INPUT_DIR")
     override = int(os.environ["MAX_ITEMS_OVERRIDE"]) if os.environ.get("MAX_ITEMS_OVERRIDE") else None
     only = {p.strip() for p in os.environ.get("PORTALS", "").split(",") if p.strip()}
+    if only == {"probe"}:  # free test of reading the result pages, nothing is scraped
+        from probe import probe
+        probe(cfg, db)
+        return
     now = dt.datetime.now(dt.timezone.utc)
     run_started = now.isoformat()
 
