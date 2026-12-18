@@ -162,5 +162,6 @@ def build_clusters(listings, assignment, min_price_per_m2=7000, max_price=None, 
             "image_url": next((m["image_url"] for m in members if m.get("image_url")), None),
             "first_seen": min(str(m["first_seen"]) for m in members if m.get("first_seen")),
             "posted_at": posted[0] if posted else None,
+            "manual": any(m.get("manual") for m in members),
         })
     return rows
