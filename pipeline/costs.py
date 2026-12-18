@@ -54,6 +54,7 @@ SCHEMA = {
                 "properties": {
                     "label": {"type": "STRING"},
                     "price_pln": {"type": "NUMBER", "nullable": True},
+                    "total_price_pln": {"type": "NUMBER", "nullable": True},
                     "required": {"type": "BOOLEAN"},
                     "quote": {"type": "STRING", "nullable": True},
                 },
@@ -72,7 +73,7 @@ Zasady:
 - "w_cenie" także wtedy, gdy ogłoszenie pisze, że piwnica, komórka lub miejsce postojowe przynależy do mieszkania, jest do niego przypisane albo jest do dyspozycji, i nie podaje za to osobnej ceny.
 - kind: rodzaj tego, o czym pisze ogłoszenie. Piwnica to zawsze "piwnica", komórka lokatorska to zawsze "komorka" (nie zamieniaj ich). Gdy ogłoszenie wspomina o piwnicy, komórce lub miejscu postojowym, podaj kind także przy statusie "nie_wiadomo". "nie_dotyczy" tylko wtedy, gdy ogłoszenie w ogóle o tym nie wspomina albo pisze, że tego nie ma.
 - parking to WYŁĄCZNIE miejsce przypisane do mieszkania albo dostępne tylko dla mieszkańców: miejsce w garażu lub hali garażowej (kind "garaz"), własne miejsce postojowe na zewnątrz (kind "miejsce_postojowe"), parking osiedlowy za szlabanem lub bramą tylko dla mieszkańców bez przypisanego miejsca (kind "parking_dla_mieszkancow"). Parking na zamkniętym lub ogrodzonym terenie, za szlabanem albo za bramą na pilota to zawsze "parking_dla_mieszkancow", nawet gdy ogłoszenie nazywa go "ogólnodostępnym dla mieszkańców"; status "w_cenie", jeśli ogłoszenie nie podaje za niego opłaty, a public_parking zostaje wtedy null. Ogólnodostępne miejsca pod blokiem, przy ulicy, na osiedlu bez szlabanu, "łatwo zaparkować", "parking pod blokiem" bez informacji, że jest tylko dla mieszkańców, to NIE jest parking: zostaw parking jako "nie_wiadomo" (chyba że jest też prawdziwe miejsce) i opisz to krótko w public_parking (np. "ogólnodostępny parking pod blokiem"). Gdy nie ma takiej wzmianki, public_parking = null. Tytuł typu "mieszkanie z parkingiem" ani cecha z portalu typu "miejsce parkingowe" same nie wystarczają, liczy się opis.
-- other: inne jednorazowe opłaty dla kupującego przy zakupie (np. ogródek za dopłatą, umeblowanie za dopłatą). Nie wpisuj czynszu ani mediów.
+- other: inne jednorazowe opłaty dla kupującego przy zakupie (np. ogródek za dopłatą, umeblowanie za dopłatą). Nie wpisuj czynszu ani mediów. price_pln to WYŁĄCZNIE kwota dopłaty ponad cenę mieszkania z ogłoszenia. Gdy ogłoszenie podaje zamiast dopłaty CAŁKOWITĄ cenę mieszkania w innym wariancie (np. "cena z wykończeniem: 720 000 zł", "opcja pod klucz 750 tys.", "z umeblowaniem 800 000 zł"), wpisz tę kwotę w total_price_pln, a price_pln zostaw null; dopłata zostanie policzona jako różnica. Przy widełkach (np. "720 000 – 760 000 zł") podaj dolną kwotę. Nie wpisuj tu samej ceny mieszkania z ogłoszenia.
 - quote: krótki dosłowny fragment ogłoszenia (do 15 słów), na którym się opierasz; null gdy brak.
 
 Cena mieszkania z ogłoszenia: {price} zł.
@@ -104,6 +105,24 @@ def gemini(model, key, text, retries=4):
                 continue
             raise RuntimeError(f"HTTP {e.code}: {msg}")
     raise RuntimeError("no answer")
+
+
+def fix_variants(price, c):
+    """A whole-apartment price of another variant (e.g. with finishing) becomes a surcharge over the listing price."""
+    kept = []
+    for o in c.get("other") or []:
+        total = o.get("total_price_pln")
+        if not total and o.get("price_pln") and o["price_pln"] >= price:
+            # a "surcharge" as big as the apartment itself is the variant's full price put in the wrong field
+            total = o["price_pln"]
+        if total:
+            if total <= price:
+                continue  # the listing price itself repeated, nothing extra to pay
+            o["total_price_pln"] = total
+            o["price_pln"] = round(total - price)
+        kept.append(o)
+    c["other"] = kept
+    return c
 
 
 def gross(price, c):
@@ -171,6 +190,7 @@ def main():
                 # an owner's own listing with no word about a commission: nothing to pay
                 out["commission"] = {"status": "brak", "percent": None, "amount_pln": None, "quote": None}
             if out and price:
+                fix_variants(price, out)
                 out["gross_pln"], out["gross_incomplete"] = gross(price, out)
             now = dt.datetime.now(dt.timezone.utc).isoformat()
             if a.test:
