@@ -274,7 +274,7 @@ async function loadData() {
 }
 async function loadDataInner() {
   app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
-  const [cl, li, fl, ru, co, qu, ph] = await Promise.all([
+  const [cl, li, fl, ru, co, qu, ph, se, ss] = await Promise.all([
     sb.from('clusters').select('*'),
     sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title,status,ended_at').limit(10000),
     sb.from('flags').select('listing_id,kind'),
@@ -282,6 +282,8 @@ async function loadDataInner() {
     sb.from('listing_details').select('listing_id,costs,images').limit(10000),
     sb.from('manual_adds').select('id,url,portal,key,status,note,listing_id,created_at,done_at').order('created_at', { ascending: false }).limit(50),
     sb.from('price_history').select('listing_id,at,event,price,source').order('at').limit(20000),
+    sb.from('seen').select('listing_id').limit(20000), // only this person's rows (RLS)
+    sb.from('seen_state').select('seen_before').maybeSingle(),
   ]);
   const H = {}; // listing id -> its timeline, oldest first
   for (const e of (ph.error ? [] : ph.data || [])) (H[e.listing_id] ||= []).push(e);
@@ -293,6 +295,14 @@ async function loadDataInner() {
     return;
   }
   const lastRun = (ru.data.find(r => r.ok) || {}).started_at || null;
+  // "new" is per person: a listing is new until this person opens its apartment or marks everything as seen
+  const seen = new Set((se.error ? [] : se.data || []).map(r => r.listing_id));
+  let seenBefore = ss.data?.seen_before ? new Date(ss.data.seen_before).getTime() : null;
+  if (seenBefore == null && !ss.error) { // first visit of a new account: everything so far counts as seen
+    seenBefore = Date.now();
+    sb.from('seen_state').insert({ seen_before: new Date(seenBefore).toISOString() }).then(() => {});
+  }
+  if (seenBefore == null) seenBefore = lastRun ? new Date(lastRun).getTime() - 1000 : 0; // table not readable: old behaviour
   const byCluster = {};
   for (const l of li.data) (byCluster[l.cluster_id] ||= []).push(l);
   const flags = { favorite: new Set(), rejected: new Set() };
@@ -301,9 +311,7 @@ async function loadDataInner() {
   const imagesBy = Object.fromEntries((co.data || []).map(r => [r.listing_id, r.images || []]));
   const apts = cl.data.map(c => {
     const mem = (byCluster[c.cluster_id] || []).sort((a, b) => (b.is_private - a.is_private) || (a.id === c.lead_listing_id ? -1 : b.id === c.lead_listing_id ? 1 : 0));
-    const lastStart = lastRun ? new Date(lastRun).getTime() : Infinity;
-    const newMem = mem.filter(m => new Date(m.first_seen).getTime() >= lastStart - 1000);
-    const firstSeen = mem.reduce((t, m) => Math.min(t, new Date(m.first_seen).getTime()), Infinity);
+    const newMem = mem.filter(m => new Date(m.first_seen).getTime() > seenBefore && !seen.has(m.id));
     return {
       ...c, mem, priv: mem.some(m => m.is_private),
       hay: fold(mem.map(m => (m.title || '') + ' ' + (m.street || '')).join(' ') + ' ' + (c.location_label || '')),
@@ -314,12 +322,12 @@ async function loadDataInner() {
       hist: mem.flatMap(m => (H[m.id] || []).map(e => ({ ...e, portal: m.portal }))).sort((x, y) => x.at < y.at ? 1 : -1),
       drop: priceMove(mem.find(m => m.id === c.lead_listing_id) || mem[0], H),
       dayKey: localDay(c.posted_at || c.first_seen),
-      isNewFlat: newMem.length > 0 && firstSeen >= lastStart - 1000,
+      isNewFlat: newMem.length > 0 && newMem.length === mem.length,
       newPortals: [...new Set(newMem.map(m => m.portal))],
     };
   });
   apts.forEach(a => { a.isNew = a.newPortals.length > 0; });
-  D = { apts, flags, lastRun, queue: qu.error ? [] : qu.data || [] };
+  D = { apts, flags, lastRun, seen, queue: qu.error ? [] : qu.data || [] };
   render();
   openWanted();
 }
@@ -349,6 +357,24 @@ async function toggleFlag(a, kind) {
     if (kind === 'rejected' && isFlag(a, 'favorite')) return toggleFlag(a, 'favorite');
   }
 }
+// opening an apartment marks all its listings as seen by this person
+function markSeen(a) {
+  if (!a) return;
+  const ids = a.mem.map(m => m.id).filter(i => !D.seen.has(i));
+  if (!ids.length) return;
+  ids.forEach(i => D.seen.add(i));
+  a.keepTop = a.isNew; a.isNew = false; a.isNewFlat = false; a.newPortals = [];
+  sb.from('seen').upsert(ids.map(listing_id => ({ listing_id })), { onConflict: 'user_id,listing_id', ignoreDuplicates: true })
+    .then(({ error }) => { if (error) console.warn('seen not saved', error.message); });
+}
+async function markAllSeen() {
+  // up to the newest listing on the page, not the device clock (listings fetched later stay new)
+  const newest = Math.max(...D.apts.flatMap(a => a.mem.map(m => new Date(m.first_seen).getTime())));
+  const { error } = await sb.from('seen_state').upsert({ seen_before: new Date(newest).toISOString() }, { onConflict: 'user_id' });
+  if (error) return alertMsg(error.message);
+  D.apts.forEach(a => { a.isNew = false; a.isNewFlat = false; a.newPortals = []; });
+  render();
+}
 function alertMsg(m) { const p = document.createElement('div'); p.className = 'empty'; p.textContent = 'Nie udało się zapisać: ' + m; document.body.prepend(p); setTimeout(() => p.remove(), 4000); }
 
 // ---------- list ----------
@@ -375,7 +401,8 @@ function filtered() {
     if (S.sort === 'price') return x.price - y.price;
     if (S.sort === 'ppm') return ppm(x) - ppm(y);
     if (x.dayKey !== y.dayKey) return x.dayKey < y.dayKey ? 1 : -1;
-    if (x.isNew !== y.isNew) return x.isNew ? -1 : 1;
+    const xn = x.isNew || !!x.keepTop, yn = y.isNew || !!y.keepTop; // opened this visit: stays in place until reload
+    if (xn !== yn) return xn ? -1 : 1;
     if (x.undated !== y.undated) return x.undated ? 1 : -1;
     return (y.posted_at || y.first_seen) > (x.posted_at || x.first_seen) ? 1 : -1;
   });
@@ -470,7 +497,7 @@ function render() {
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków<button class="ibtn" data-act="crit" aria-label="Kryteria wyszukiwania" title="Kryteria wyszukiwania">i</button></h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
     <div class="stats">
-      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowości od pobrania ${D.lastRun ? hhmm(D.lastRun) : ''}<br>${nextRun()}</span></div>
+      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowych dla Ciebie${visible.some(a => a.isNew) ? ' · <button class="out" data-act="seenall">Oznacz wszystkie jako przejrzane</button>' : ''}<br>ostatnie pobranie ${D.lastRun ? hhmm(D.lastRun) : '-'}, ${nextRun()}</span></div>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
@@ -600,6 +627,7 @@ async function shareOffer(a) {
 function openDetail(id) {
   openId = id;
   const cur = D.apts.find(x => x.cluster_id === id);
+  markSeen(cur);
   if (cur?.mem[0]) history.replaceState(null, '', '#oferta=' + encodeURIComponent(cur.mem[0].id));
   document.body.classList.add('has-panel');
   document.body.style.overflow = narrow() ? 'hidden' : '';
@@ -749,6 +777,7 @@ app.addEventListener('click', async e => {
   const [k, v] = act.split(':');
   if (k === 'logout') return sb.auth.signOut();
   if (k === 'pw') return renderPassword();
+  if (k === 'seenall') return markAllSeen();
   if (k === 'crit') return showCriteria();
   if (k === 'more') { S.limit += 30; return render(); }
   if (k === 'q') S.q = '';
