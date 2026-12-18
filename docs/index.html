@@ -23,6 +23,7 @@ header.top{background:var(--ink);color:#fff;padding-top:env(safe-area-inset-top)
 header.top .wrap{display:flex;flex-wrap:wrap;gap:16px 32px;align-items:flex-end;justify-content:space-between;padding-top:22px;padding-bottom:20px}
 header.top h1{margin:0;font-size:28px}
 header.top p{margin:4px 0 0;color:#C9CED6;font-size:13px}
+header.top p.runs{margin-top:8px;font-size:12px;color:#9CA3AF}
 .stats{display:flex;gap:24px;flex-wrap:wrap}
 .stat{display:flex;flex-direction:column}
 .stat .num{font-size:24px;font-weight:600}
@@ -495,9 +496,10 @@ function render() {
   const main = mainHtml(list);
   app.innerHTML = `
   <header class="top"><div class="wrap">
-    <div><h1>Mieszkania Kraków<button class="ibtn" data-act="crit" aria-label="Kryteria wyszukiwania" title="Kryteria wyszukiwania">i</button></h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
+    <div><h1>Mieszkania Kraków<button class="ibtn" data-act="crit" aria-label="Kryteria wyszukiwania" title="Kryteria wyszukiwania">i</button></h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p>
+      <p class="runs">Ostatnie pobranie ${D.lastRun ? hhmm(D.lastRun) : '-'} · ${nextRun()}${visible.some(a => a.isNew) ? ' · <button class="out" data-act="seenall">Oznacz wszystkie jako przejrzane</button>' : ''}</p></div>
     <div class="stats">
-      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowych dla Ciebie${visible.some(a => a.isNew) ? ' · <button class="out" data-act="seenall">Oznacz wszystkie jako przejrzane</button>' : ''}<br>ostatnie pobranie ${D.lastRun ? hhmm(D.lastRun) : '-'}, ${nextRun()}</span></div>
+      <div class="stat fresh"><span class="num">${visible.filter(a => a.isNew).length}</span><span>nowych dla Ciebie</span></div>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
