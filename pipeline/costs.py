@@ -48,6 +48,7 @@ SCHEMA = {
         "storage": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["komorka", "piwnica", "nie_dotyczy"]})),
         "parking": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["garaz", "miejsce_postojowe", "parking_dla_mieszkancow", "nie_dotyczy"]})),
         "public_parking": {"type": "STRING", "nullable": True},
+        "joint_price": {"type": "BOOLEAN"},
         "other": {
             "type": "ARRAY",
             "items": {
@@ -63,7 +64,7 @@ SCHEMA = {
             },
         },
     },
-    "required": ["commission", "storage", "parking", "public_parking", "other"],
+    "required": ["commission", "storage", "parking", "public_parking", "joint_price", "other"],
 }
 
 PROMPT = """Jesteś asystentem osoby kupującej mieszkanie. Z ogłoszenia poniżej wyciągnij TYLKO koszty i dodatki, które ogłoszenie podaje wprost. Nie zgaduj.
@@ -71,6 +72,7 @@ PROMPT = """Jesteś asystentem osoby kupującej mieszkanie. Z ogłoszenia poniż
 Zasady:
 - commission (prowizja dla pośrednika płacona przez kupującego): "brak" tylko gdy ogłoszenie mówi wprost, że kupujący nie płaci prowizji (np. "bez prowizji", "0% prowizji", "oferta bezpośrednia, bez pośredników"); "do_zaplaty" gdy pisze, że kupujący płaci prowizję (podaj procent lub kwotę, jeśli są); w innym wypadku "nie_wiadomo". Formułki biura o jego prowizji lub wynagrodzeniu (np. "Nasza prowizja zawiera...", "Biuro pobiera prowizję", "prowizja biura", "wynagrodzenie pośrednika") oznaczają "do_zaplaty", także bez kwoty, chyba że ogłoszenie wyraźnie pisze, że kupujący prowizji nie płaci. Prowizja banku lub kredytu to nie jest prowizja pośrednika. Sam fakt, że wystawia agencja, bez żadnej wzmianki o prowizji, to "nie_wiadomo".
 - storage (komórka lokatorska lub piwnica przypisana do mieszkania) i parking: status "w_cenie" gdy jest wliczony w cenę mieszkania; "obowiazkowa_doplata" tylko gdy ogłoszenie pisze wprost, że trzeba go dokupić (np. "obowiązkowo", "obligatoryjnie", "sprzedaż tylko razem z"); "opcjonalna_doplata" gdy można go dokupić albo podana jest osobna cena bez informacji, że zakup jest obowiązkowy; "brak" tylko gdy ogłoszenie mówi wprost, że go nie ma; "nie_wiadomo" gdy ogłoszenie o nim nie wspomina albo nie wiadomo, czy jest w cenie. Brak wzmianki to "nie_wiadomo", nigdy "brak". Gdy jest dopłata, podaj price_pln (kwota w złotych, "40 tys." = 40000).
+- joint_price: true tylko wtedy, gdy ogłoszenie podaje JEDNĄ łączną kwotę za miejsce postojowe razem z piwnicą lub komórką (np. "miejsce w garażu i piwnica płatne łącznie 40 000 zł"); wpisz wtedy tę samą kwotę w price_pln obu pozycji, zostanie policzona raz. Gdy każda pozycja ma własną cenę albo płatna jest tylko jedna, joint_price = false.
 - "w_cenie" także wtedy, gdy ogłoszenie pisze, że piwnica, komórka lub miejsce postojowe przynależy do mieszkania, jest do niego przypisane albo jest do dyspozycji, i nie podaje za to osobnej ceny.
 - kind: rodzaj tego, o czym pisze ogłoszenie. Piwnica to zawsze "piwnica", komórka lokatorska to zawsze "komorka" (nie zamieniaj ich). Gdy ogłoszenie wspomina o piwnicy, komórce lub miejscu postojowym, podaj kind także przy statusie "nie_wiadomo". "nie_dotyczy" tylko wtedy, gdy ogłoszenie w ogóle o tym nie wspomina albo pisze, że tego nie ma.
 - parking to WYŁĄCZNIE miejsce przypisane do mieszkania albo dostępne tylko dla mieszkańców: miejsce w garażu lub hali garażowej (kind "garaz"), własne miejsce postojowe na zewnątrz (kind "miejsce_postojowe"), parking osiedlowy za szlabanem lub bramą tylko dla mieszkańców bez przypisanego miejsca (kind "parking_dla_mieszkancow"). Parking na zamkniętym lub ogrodzonym terenie, za szlabanem albo za bramą na pilota to zawsze "parking_dla_mieszkancow", nawet gdy ogłoszenie nazywa go "ogólnodostępnym dla mieszkańców"; status "w_cenie", jeśli ogłoszenie nie podaje za niego opłaty, a public_parking zostaje wtedy null. Ogólnodostępne miejsca pod blokiem, przy ulicy, na osiedlu bez szlabanu, "łatwo zaparkować", "parking pod blokiem" bez informacji, że jest tylko dla mieszkańców, to NIE jest parking: zostaw parking jako "nie_wiadomo" (chyba że jest też prawdziwe miejsce) i opisz to krótko w public_parking (np. "ogólnodostępny parking pod blokiem"). Gdy nie ma takiej wzmianki, public_parking = null. Tytuł typu "mieszkanie z parkingiem" ani cecha z portalu typu "miejsce parkingowe" same nie wystarczają, liczy się opis.
@@ -129,6 +131,20 @@ def fix_variants(price, c):
     return c
 
 
+def fix_joint(c):
+    """One amount quoted for the parking place and the storage room together is counted once (kept on parking)."""
+    st, pk = c.get("storage") or {}, c.get("parking") or {}
+    paid = ("obowiazkowa_doplata", "opcjonalna_doplata")
+    same = st.get("price_pln") and st.get("price_pln") == pk.get("price_pln")
+    worded = re.search(r"łączn|razem", f"{st.get('quote')} {pk.get('quote')}", re.I)
+    if same and st.get("status") in paid and pk.get("status") in paid and (c.get("joint_price") or worded):
+        st["joint"] = True
+    else:
+        st.pop("joint", None)
+    c.pop("joint_price", None)
+    return c
+
+
 def gross(price, c):
     """Price if everything paid for is bought: commission + every priced extra (required or optional)."""
     total, unknown = float(price), False
@@ -143,6 +159,8 @@ def gross(price, c):
     for k in ("storage", "parking"):
         it = c.get(k) or {}
         if it.get("status") in ("obowiazkowa_doplata", "opcjonalna_doplata"):
+            if it.get("joint"):
+                continue  # its amount is already counted with the parking place
             if it.get("price_pln"):
                 total += it["price_pln"]
             else:
@@ -195,6 +213,7 @@ def main():
                 out["commission"] = {"status": "brak", "percent": None, "amount_pln": None, "quote": None}
             if out and price:
                 fix_variants(price, out)
+                fix_joint(out)
                 out["gross_pln"], out["gross_incomplete"] = gross(price, out)
             now = dt.datetime.now(dt.timezone.utc).isoformat()
             if a.test:
