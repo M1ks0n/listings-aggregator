@@ -124,6 +124,21 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .primary:disabled{opacity:.6}
 .msg{font-size:13px;color:var(--muted)}
 .msg.err{color:#9B1C1C}
+.search{flex:1;min-width:200px;max-width:520px;min-height:40px;border:1px solid #CBD2DC;border-radius:999px;padding:0 16px;font-size:16px;background:#fff}
+.tram{font-size:13px;color:var(--muted)}
+.gal img{cursor:zoom-in}
+.gal .zoom{position:absolute;right:10px;top:10px;width:40px;height:40px;border-radius:10px;border:0;background:rgba(255,255,255,.9);cursor:pointer;display:flex;align-items:center;justify-content:center}
+.lb{position:fixed;inset:0;z-index:40;background:#0A0C10;display:flex}
+.lb .track{flex:1;display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none;overscroll-behavior:contain}
+.lb .track::-webkit-scrollbar{display:none}
+.lb .slide{flex:0 0 100%;height:100%;display:flex;align-items:center;justify-content:center;scroll-snap-align:center}
+.lb img{max-width:100vw;max-height:100vh;max-height:100dvh;object-fit:contain;display:block}
+.lb .nav,.lb .x{position:absolute;width:48px;height:48px;border-radius:50%;border:0;background:rgba(255,255,255,.92);cursor:pointer;font-size:22px}
+.lb .nav{top:50%;transform:translateY(-50%)}.lb .prev{left:14px}.lb .next{right:14px}
+.lb .x{top:calc(12px + env(safe-area-inset-top));right:14px;font-size:18px}
+.lb .count{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:5px 10px;border-radius:8px}
+.toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-size:14px;z-index:50;max-width:calc(100% - 28px);box-shadow:0 6px 20px rgba(0,0,0,.3);overflow-wrap:anywhere}
+@media (max-width:520px){.panel .head .icon-btn{padding:0 9px}.panel .head .lbl{display:none}}
 [hidden]{display:none!important}
 @media (max-width:640px){.wrap{padding:0 14px}.row>b{min-width:100%}.kv{grid-template-columns:1fr 1fr}}
 </style>
@@ -133,8 +148,9 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 <script type="module">
 import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm';
 
-const SUPABASE_URL = 'https://slyzxpvpopiuymykubta.supabase.co';
-const SUPABASE_KEY = 'sb_publishable_kRbbTa0v1WvABJ-hhqwslg_G8U26o_x'; // public key; data is guarded by RLS
+// project address and public key live in config.js
+import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
+import { makeAuth } from './auth.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
 const PORTAL = { otodom: 'Otodom', olx: 'OLX', adresowo: 'Adresowo', nol: 'Nieruchomosci-online', gratka: 'Gratka' };
@@ -165,6 +181,20 @@ const nextRun = () => {
   if (due && last < due.getTime() - 36e5 && now - due < 3 * 36e5) return 'pobranie planowane na ' + txt(due) + ' jeszcze nie dotarło';
   return 'kolejne pobranie ' + txt(all.find(t => t > now));
 };
+const dist = m => m < 1000 ? Math.round(m / 10) * 10 + ' m' : (m / 1000).toFixed(1).replace('.', ',') + ' km';
+const fold = s => String(s || '').toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/ł/g, 'l');
+// the part of a listing link that stays the same when its title changes (as offer_key in pipeline/sources.py)
+const linkKey = u => {
+  const path = String(u || '').trim().split('?')[0].split('#')[0].replace(/\/+$/, '');
+  const m = path.match(/-(ID[0-9A-Za-z]+)(?:\.html)?$/) || path.match(/\/o[bi]\/(\d+)$/) || path.match(/\/(\d{6,9})\.html$/)
+    || (/adresowo\.pl\//.test(path) && path.match(/-([a-z0-9]+)$/));
+  return m ? m[1] : path.replace(/^https?:\/\/(www\.)?/, '').toLowerCase();
+};
+const isLink = q => /^https?:\/\//i.test(q.trim());
+function toast(msg, ms = 3500) { document.querySelector('.toast')?.remove(); const p = document.createElement('div'); p.className = 'toast'; p.setAttribute('role', 'status'); p.textContent = msg; document.body.appendChild(p); setTimeout(() => p.remove(), ms); }
+// offer from a shared link (#oferta=<listing id>), opened once the data is loaded
+const hashOffer = () => { const m = location.hash.match(/^#oferta=(.+)$/); try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; } };
+let wanted = hashOffer();
 const hhmm = iso => { const d = new Date(iso); return d.getDate() + '.' + String(d.getMonth() + 1).padStart(2, '0') + ', ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
 
 let S = loadPrefs();
@@ -173,12 +203,13 @@ let me = null;
 let openId = null; // apartment shown in the detail panel
 const detCache = new Map();
 const narrow = () => window.matchMedia('(max-width:999px)').matches;
+const { renderLogin, renderPassword } = makeAuth({ sb, app, esc, onLogin: async u => { me = u; await loadData(); }, user: () => me });
 
 function loadPrefs() {
-  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false };
-  try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30 }); } catch { return base; }
+  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false, q: '' };
+  try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30, q: '' }); } catch { return base; }
 }
-function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify(S)); } catch {} }
+function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify({ ...S, q: '' })); } catch {} }
 
 // ---------- auth ----------
 async function start() {
@@ -191,77 +222,6 @@ sb.auth.onAuthStateChange((ev, session) => {
   if (ev === 'SIGNED_OUT') { me = null; D = null; renderLogin(); }
   if (ev === 'SIGNED_IN' && session && !D) { me = session.user; history.replaceState(null, '', location.pathname); loadData(); }
 });
-
-function renderLogin(step = 'pass', email = '', msg = '', err = false) {
-  app.innerHTML = `
-  <form class="login" id="lf">
-    <h1>Mieszkania Kraków</h1>
-    ${step === 'pass' ? `
-      <label for="em">Adres e-mail</label>
-      <input id="em" name="email" type="email" autocomplete="username" required value="${esc(email)}">
-      <label for="pw">Hasło</label>
-      <input id="pw" name="password" type="password" autocomplete="current-password" required>
-      <button class="primary" type="submit">Zaloguj</button>
-      <button class="link" type="button" id="tolink">Nie masz hasła albo go nie pamiętasz? Zaloguj się linkiem z maila</button>`
-    : step === 'link' ? `
-      <p class="msg">Wyślemy link do logowania. Po zalogowaniu możesz ustawić hasło przyciskiem „Hasło” u góry strony.</p>
-      <label for="em">Adres e-mail</label>
-      <input id="em" type="email" autocomplete="email" required value="${esc(email)}">
-      <button class="primary" type="submit">Wyślij link</button>
-      <button class="link" type="button" id="back">Wróć do logowania hasłem</button>`
-    : `
-      <p class="msg">Wysłaliśmy link na <b>${esc(email)}</b>. Otwórz go na tym urządzeniu i w tej samej przeglądarce. Sprawdź też spam.</p>
-      <button class="link" type="button" id="back">Wróć do logowania hasłem</button>`}
-    <p class="msg ${err ? 'err' : ''}" id="lm">${esc(msg)}</p>
-  </form>`;
-  const f = document.getElementById('lf');
-  document.getElementById(step === 'pass' && email ? 'pw' : 'em')?.focus();
-  document.getElementById('back')?.addEventListener('click', () => renderLogin('pass', email));
-  document.getElementById('tolink')?.addEventListener('click', () => renderLogin('link', document.getElementById('em').value.trim()));
-  f.addEventListener('submit', async e => {
-    e.preventDefault();
-    const btn = f.querySelector('.primary'); if (!btn) return; btn.disabled = true;
-    const em = document.getElementById('em').value.trim().toLowerCase();
-    if (step === 'pass') {
-      const { data, error } = await sb.auth.signInWithPassword({ email: em, password: document.getElementById('pw').value });
-      if (error) return renderLogin('pass', em, error.status === 429 ? 'Za dużo prób. Odczekaj chwilę.' : 'Nieprawidłowy e-mail lub hasło. Jeśli nie masz jeszcze hasła, zaloguj się linkiem i ustaw je.', true);
-      me = data.user; await loadData();
-    } else {
-      const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: false, emailRedirectTo: location.origin + location.pathname } });
-      if (error) return renderLogin('link', em, error.status === 429 ? 'Limit maili logowania na godzinę wyczerpany. Spróbuj później.' : 'Nie udało się wysłać maila. Sprawdź adres.', true);
-      renderLogin('sent', em);
-    }
-  });
-}
-
-function renderPassword(msg = '', err = false) {
-  const box = document.getElementById('detail'); if (!box) return;
-  box.innerHTML = `
-  <div class="scrim" data-act="pwclose" style="display:block"></div>
-  <form class="login panel-pw" id="pf" role="dialog" aria-modal="true" aria-label="Ustaw hasło">
-    <h1>Ustaw hasło</h1>
-    <p class="msg">Konto: <b>${esc(me.email)}</b>. Wklej hasło z generatora albo pozwól menedżerowi haseł zaproponować nowe. Min. 8 znaków.</p>
-    <input type="email" name="email" autocomplete="username" value="${esc(me.email)}" hidden>
-    <label for="np">Nowe hasło</label>
-    <input id="np" name="new-password" type="password" autocomplete="new-password" minlength="8" required>
-    <label for="np2">Powtórz hasło</label>
-    <input id="np2" type="password" autocomplete="new-password" minlength="8" required>
-    <button class="primary" type="submit">Zapisz hasło</button>
-    <button class="link" type="button" data-act="pwclose">Anuluj</button>
-    <p class="msg ${err ? 'err' : ''}">${esc(msg)}</p>
-  </form>`;
-  document.getElementById('np').focus();
-  box.onclick = e => { if (e.target.closest('[data-act="pwclose"]')) { box.innerHTML = ''; box.onclick = null; } };
-  document.getElementById('pf').addEventListener('submit', async e => {
-    e.preventDefault();
-    const a = document.getElementById('np').value, b = document.getElementById('np2').value;
-    if (a !== b) return renderPassword('Hasła się różnią.', true);
-    e.target.querySelector('.primary').disabled = true;
-    const { error } = await sb.auth.updateUser({ password: a });
-    if (error) return renderPassword(/reauth|nonce/i.test(error.message) ? 'Supabase wymaga ponownego zalogowania przed zmianą hasła. Wyloguj się, zaloguj linkiem i spróbuj od razu.' : 'Nie udało się zapisać: ' + error.message, true);
-    box.innerHTML = `<div class="scrim" data-act="pwclose" style="display:block"></div><div class="login panel-pw"><h1>Hasło zapisane</h1><p class="msg">Od teraz logujesz się e-mailem i tym hasłem, także w aplikacji na telefonie.</p><button class="primary" data-act="pwclose">OK</button></div>`;
-  });
-}
 
 // ---------- data ----------
 let loading = false;
@@ -299,6 +259,7 @@ async function loadDataInner() {
     const firstSeen = mem.reduce((t, m) => Math.min(t, new Date(m.first_seen).getTime()), Infinity);
     return {
       ...c, mem, priv: mem.some(m => m.is_private),
+      hay: fold(mem.map(m => (m.title || '') + ' ' + (m.street || '')).join(' ') + ' ' + (c.location_label || '')),
       costs: (mem.find(m => costsBy[m.id]) || {}).id ? costsBy[mem.find(m => costsBy[m.id]).id] : null,
       images: (() => { const out = []; for (const m of mem) for (const u of imagesBy[m.id] || []) if (!out.includes(u)) out.push(u); if (!out.length) { const u = c.image_url || mem.find(m => m.image_url)?.image_url; if (u) out.push(u); } return out; })(),
       undated: !c.posted_at,
@@ -310,7 +271,16 @@ async function loadDataInner() {
   apts.forEach(a => { a.isNew = a.newPortals.length > 0; });
   D = { apts, flags, lastRun };
   render();
+  openWanted();
 }
+function openWanted() {
+  if (!wanted || !D) return;
+  const id = wanted; wanted = null;
+  const a = D.apts.find(x => x.mem.some(m => m.id === id));
+  if (!a) { history.replaceState(null, '', location.pathname); return toast('Tej oferty nie ma już w bazie.', 6000); }
+  if (a.cluster_id !== openId) openDetail(a.cluster_id);
+}
+window.addEventListener('hashchange', () => { wanted = hashOffer(); openWanted(); });
 
 const isFlag = (a, kind) => a.mem.some(m => D.flags[kind].has(m.id));
 async function toggleFlag(a, kind) {
@@ -333,7 +303,11 @@ function alertMsg(m) { const p = document.createElement('div'); p.className = 'e
 
 // ---------- list ----------
 function filtered() {
+  const q = S.q.trim(), words = fold(q).split(/\s+/).filter(Boolean), key = isLink(q) ? linkKey(q) : null;
+  // a search looks through everything in the database, also hidden and rejected apartments
   let list = D.apts.filter(a => {
+    if (key) return a.mem.some(m => linkKey(m.url) === key);
+    if (q) return words.every(w => a.hay.includes(w));
     const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
     if (S.view === 'fav') return fav;
     if (S.view === 'rej') return rej;
@@ -363,19 +337,44 @@ const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data
 const mapJs = () => import('./map.js?v=' + Math.floor(Date.now() / 36e5));
 const mapCtx = () => ({ sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render });
 
+function mainHtml(list) {
+  const q = S.q.trim(), mapMode = S.mode === 'map';
+  const shown = list.slice(0, S.limit);
+  let groups = [];
+  if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
+  else groups = [{ key: null, items: shown }];
+  // keep the page as tall as it was, so a redraw does not make the browser jump to the top
+  const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
+  return `
+    <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych i odrzuconych)` : `${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
+    ${list.length ? '' : `<p class="empty">${!q ? 'Brak mieszkań dla tych filtrów.' : isLink(q) ? 'Tego ogłoszenia nie ma w bazie.' : 'Brak wyników.'}</p>`}
+    ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
+      ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
+      <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
+    ${!mapMode && list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}`;
+}
+function drawMap(list) {
+  if (S.mode !== 'map') return;
+  const slot = document.getElementById('mapslot');
+  // the hour in the address makes browsers pick up a new map.js within an hour
+  mapJs().then(m => m.show(slot, list, mapCtx()))
+    .catch(() => { slot.innerHTML = '<p class="empty">Nie udało się wczytać mapy. Odśwież stronę.</p>'; });
+}
+function renderMain() {
+  const main = app.querySelector('main'); if (!main) return render();
+  const list = filtered();
+  main.innerHTML = mainHtml(list);
+  drawMap(list);
+}
+
 function render() {
   const list = filtered();
   const visible = D.apts.filter(a => !a.reject_reason && !isFlag(a, 'rejected'));
   const hiddenN = D.apts.filter(a => a.reject_reason).length;
   const favN = D.apts.filter(a => isFlag(a, 'favorite')).length, rejN = D.apts.filter(a => isFlag(a, 'rejected')).length;
-  const shown = list.slice(0, S.limit);
-  let groups = [];
-  if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
-  else groups = [{ key: null, items: shown }];
   const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden;
   const mapMode = S.mode === 'map', filters = !mapMode || S.bar;
-  // keep the page as tall as it was, so a redraw does not make the browser jump to the top
-  const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
+  const main = mainHtml(list);
   app.innerHTML = `
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków</h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p></div>
@@ -387,34 +386,24 @@ function render() {
     </div>
   </div></header>
   <div class="bar"><div class="wrap">
+    <div class="row"><b>Szukaj</b><input class="search" id="q" type="search" placeholder="Tytuł, ulica albo link do ogłoszenia" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Szukaj po tytule, ulicy albo linku"><button class="chip" data-act="q:clear" id="qclear" ${S.q ? '' : 'hidden'}>Wyczyść</button></div>
     <div class="row"><b>Układ</b>${chip('Lista', !mapMode, 'mode:list')}${chip('Mapa', mapMode, 'mode:map')}${mapMode ? chip(S.bar ? 'Ukryj filtry' : 'Pokaż filtry', S.bar, 'bar:x') : ''}</div>
     ${filters ? `<div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
     <div class="row"><b>Rok budowy</b>${chip('Każdy', S.year === 'all', 'year:all')}${chip('1995+', S.year === '1995', 'year:1995')}${chip('Starsze', S.year === 'old', 'year:old')}${chip('Rok nieznany', S.year === 'unk', 'year:unk')}</div>
     <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>` : ''}
     ${mapMode ? '' : `<div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>`}
   </div></div>
-  <main class="wrap">
-    <p class="result">${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}</p>
-    ${list.length ? '' : '<p class="empty">Brak mieszkań dla tych filtrów.</p>'}
-    ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
-      ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
-      <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
-    ${!mapMode && list.length > S.limit ? `<div class="more"><button class="chip" data-act="more">Pokaż kolejne ${Math.min(30, list.length - S.limit)} z ${list.length - S.limit}</button></div>` : ''}
-  </main>
+  <main class="wrap">${main}</main>
   <div id="detail"></div>`;
   if (openId) drawDetail();
   document.body.classList.toggle('mapmode', mapMode);
-  if (mapMode) {
-    const slot = document.getElementById('mapslot');
-    // the hour in the address makes browsers pick up a new map.js within an hour
-    mapJs().then(m => m.show(slot, list, mapCtx()))
-      .catch(() => { slot.innerHTML = '<p class="empty">Nie udało się wczytać mapy. Odśwież stronę.</p>'; });
-  }
+  drawMap(list);
 }
 
 function tagsOf(a) {
   const t = [];
   if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
+  if (isFlag(a, 'rejected')) t.push(['Odrzucone', '']);
   if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
   if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
   t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
@@ -466,6 +455,7 @@ function card(a) {
       <span class="who ${lead.is_private ? 'priv' : ''}">${lead.is_private ? 'Prywatne' : 'Agencja'}</span></div>
       <div class="meta">${[String(a.area).replace('.', ',') + ' m²', rooms(a.rooms), floorTxt(a.floor, a.total_floors)].filter(Boolean).join(' · ')}</div>
       <div class="loc"><b>${esc(a.location_label || 'Dzielnica nieznana')}</b><span>${esc(streetOf(a))}</span></div>
+      ${a.tram_m != null ? `<div class="tram">Tramwaj ${dist(a.tram_m)}${a.tram_stop ? ' · ' + esc(a.tram_stop) : ''}</div>` : ''}
       <div class="tags">${tagsOf(a)}</div>
       ${costMini(a)}
       <div class="foot"><span>${a.mem.length} ${a.mem.length === 1 ? 'ogłoszenie' : 'ogłoszenia'}</span><span>${a.undated ? 'Na liście od ' : 'Dodane '}${d.getDate()}.${String(d.getMonth() + 1).padStart(2, '0')}</span></div>
@@ -478,15 +468,28 @@ function card(a) {
 }
 
 // ---------- detail ----------
+const offerLink = a => location.origin + location.pathname + '#oferta=' + encodeURIComponent((a.mem[0] || {}).id || '');
+async function shareOffer(a) {
+  const url = offerLink(a);
+  const text = [zl(a.price), String(a.area).replace('.', ',') + ' m²', rooms(a.rooms), a.location_label, a.mem.find(m => m.street)?.street].filter(Boolean).join(' · ');
+  // phones: the system share sheet (SMS, messengers); computers: copy the link
+  if (navigator.share && window.matchMedia('(pointer:coarse)').matches) {
+    try { await navigator.share({ title: 'Mieszkanie: ' + text, text, url }); return; } catch (e) { if (e && e.name === 'AbortError') return; }
+  }
+  try { await navigator.clipboard.writeText(url); toast('Link do tej oferty skopiowany'); }
+  catch { toast('Skopiuj link: ' + url, 15000); }
+}
 function openDetail(id) {
   openId = id;
+  const cur = D.apts.find(x => x.cluster_id === id);
+  if (cur?.mem[0]) history.replaceState(null, '', '#oferta=' + encodeURIComponent(cur.mem[0].id));
   document.body.classList.add('has-panel');
   document.body.style.overflow = narrow() ? 'hidden' : '';
   render();
 }
 async function drawDetail() {
   const id = openId, a = D.apts.find(x => x.cluster_id === id);
-  if (!a) { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; return; }
+  if (!a) { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; history.replaceState(null, '', location.pathname); return; }
   const draw = (det) => {
     const box = document.getElementById('detail'); if (!box) return;
     const loadingDet = det === null; det = det || [];
@@ -507,9 +510,11 @@ async function drawDetail() {
         <div style="display:flex;gap:8px">
           <button class="icon-btn ${fav ? 'fav' : ''}" data-act="fav" aria-pressed="${fav}">${fav ? '★ Ulubione' : '☆ Do ulubionych'}</button>
           <button class="icon-btn ${rej ? 'rej' : ''}" data-act="rej" aria-pressed="${rej}">${rej ? 'Przywróć' : 'Odrzuć'}</button>
+          <button class="icon-btn" data-act="share" aria-label="Udostępnij link do tej oferty" title="Udostępnij link do tej oferty"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><span class="lbl">Udostępnij</span></button>
         </div>
       </div>
-      ${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}">`).join('')}</div>
+      ${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-act="zoom">`).join('')}</div>
+        <button class="zoom" data-act="zoom" aria-label="Powiększ zdjęcia" title="Powiększ zdjęcia"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
         ${imgs.length > 1 ? `<button class="nav prev" data-act="prev" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-act="next" aria-label="Następne zdjęcie">›</button>` : ''}
         <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${loadingDet ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
       <div class="sec">
@@ -529,6 +534,7 @@ async function drawDetail() {
           <div><span>Ulica</span>${esc(streetOf(a))}</div>
           <div><span>Rynek</span>${a.market === 'pierwotny' ? 'pierwotny' : a.market === 'wtorny' ? 'wtórny' : 'brak danych'}</div>
           ${rent ? `<div><span>Czynsz</span>${zl(rent)}</div>` : ''}
+          ${a.tram_m != null ? `<div><span>Tramwaj (w linii prostej)</span>${dist(a.tram_m)}${a.tram_stop ? ' · ' + esc(a.tram_stop) : ''}</div>` : ''}
         </div>
         <div class="tags">${tagsOf(a)}</div>
       </div>
@@ -546,6 +552,8 @@ async function drawDetail() {
     box.onclick = async e => {
       const act = e.target.closest('[data-act]')?.dataset.act; if (!act) return;
       if (act === 'close') return closeDetail();
+      if (act === 'share') return shareOffer(a);
+      if (act === 'zoom') return openLightbox(imgs, track ? Math.round(track.scrollLeft / track.clientWidth) : 0);
       if (act === 'prev' || act === 'next') track.scrollBy({ left: (act === 'next' ? 1 : -1) * track.clientWidth, behavior: 'smooth' });
       if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
       if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); }
@@ -557,8 +565,50 @@ async function drawDetail() {
   detCache.set(id, data || []);
   if (openId === id) draw(detCache.get(id));
 }
-function closeDetail() { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; render(); }
-document.addEventListener('keydown', e => { if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail(); });
+function closeDetail() { openId = null; document.body.classList.remove('has-panel'); document.body.style.overflow = ''; history.replaceState(null, '', location.pathname); render(); }
+
+// ---------- large gallery: photos fitted to the browser window ----------
+// OLX photos are stored at 800x600; the same address serves a larger copy
+const bigUrl = u => u.replace(/(olxcdn\.com[^;]*\/image);s=\d+x\d+$/, '$1;s=1600x1200');
+function openLightbox(imgs, start = 0) {
+  closeLightbox();
+  if (!imgs.length) return;
+  const el = document.createElement('div');
+  el.className = 'lb'; el.id = 'lb';
+  el.setAttribute('role', 'dialog'); el.setAttribute('aria-modal', 'true'); el.setAttribute('aria-label', 'Zdjęcia w powiększeniu');
+  el.innerHTML = `<div class="track">${imgs.map((u, i) => `<div class="slide"><img referrerpolicy="no-referrer" ${Math.abs(i - start) > 1 ? 'loading="lazy"' : ''} src="${esc(bigUrl(u))}" data-o="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}"></div>`).join('')}</div>
+    ${imgs.length > 1 ? '<button class="nav prev" data-lb="-1" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-lb="1" aria-label="Następne zdjęcie">›</button>' : ''}
+    <button class="x" data-lb="x" aria-label="Zamknij powiększenie">✕</button><span class="count">${start + 1} / ${imgs.length}</span>`;
+  // a larger copy that does not load falls back to the stored address
+  el.querySelectorAll('img').forEach(im => im.addEventListener('error', () => { if (im.src !== im.dataset.o) im.src = im.dataset.o; }, { once: true }));
+  document.body.appendChild(el);
+  const tr = el.querySelector('.track');
+  tr.scrollLeft = start * tr.clientWidth;
+  tr.addEventListener('scroll', () => { el.querySelector('.count').textContent = (Math.round(tr.scrollLeft / tr.clientWidth) + 1) + ' / ' + imgs.length; }, { passive: true });
+  el.addEventListener('wheel', e => e.preventDefault(), { passive: false });
+  el.addEventListener('click', e => {
+    const b = e.target.closest('[data-lb]');
+    if (b) return b.dataset.lb === 'x' ? closeLightbox() : tr.scrollBy({ left: Number(b.dataset.lb) * tr.clientWidth, behavior: 'smooth' });
+    if (!e.target.closest('img')) closeLightbox();
+  });
+  el.querySelector('.x').focus();
+}
+function closeLightbox() {
+  const el = document.getElementById('lb'); if (!el) return;
+  const tr = el.querySelector('.track'), i = Math.round(tr.scrollLeft / tr.clientWidth);
+  el.remove();
+  const small = document.getElementById('track'); if (small) small.scrollLeft = i * small.clientWidth; // stay on the same photo
+}
+document.addEventListener('keydown', e => {
+  const lb = document.getElementById('lb');
+  if (lb) {
+    if (e.key === 'Escape') closeLightbox();
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const tr = lb.querySelector('.track'); tr.scrollBy({ left: (e.key === 'ArrowRight' ? 1 : -1) * tr.clientWidth, behavior: 'smooth' }); e.preventDefault(); }
+    return;
+  }
+  if (e.key === 'Enter' && e.target.id === 'q') return e.target.blur();
+  if (e.key === 'Escape' && document.querySelector('.panel')) closeDetail();
+});
 
 // ---------- events ----------
 app.addEventListener('click', async e => {
@@ -576,6 +626,7 @@ app.addEventListener('click', async e => {
   if (k === 'logout') return sb.auth.signOut();
   if (k === 'pw') return renderPassword();
   if (k === 'more') { S.limit += 30; return render(); }
+  if (k === 'q') S.q = '';
   if (k === 'mode') S.mode = v;
   if (k === 'bar') S.bar = !S.bar;
   if (k === 'view') S.view = v;
@@ -588,6 +639,14 @@ app.addEventListener('click', async e => {
     if (v === 'hidden') S.hidden = !S.hidden;
   }
   S.limit = 30; savePrefs(); render();
+});
+
+let qTimer = null;
+app.addEventListener('input', e => {
+  if (e.target.id !== 'q') return;
+  S.q = e.target.value; S.limit = 30;
+  document.getElementById('qclear').hidden = !S.q;
+  clearTimeout(qTimer); qTimer = setTimeout(renderMain, 200);
 });
 
 app.addEventListener('scroll', e => {
