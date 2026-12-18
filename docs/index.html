@@ -372,15 +372,18 @@ const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data
 const mapJs = () => import('./map.js?v=' + Math.floor(Date.now() / 36e5));
 const mapCtx = () => ({ hidden: a => a.hid, sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render });
 
+let queueOpen = false; // the queue box shows QUEUE_SHOWN links until "Pokaż wszystkie" is clicked
+const QUEUE_SHOWN = 3;
 function queueHtml() {
   const week = Date.now() - 7 * 864e5;
   const items = (D.queue || []).filter(x => x.status === 'pending' || (x.status === 'failed' && new Date(x.done_at || x.created_at) > week));
   if (!items.length) return '';
   const n = items.filter(x => x.status === 'pending').length;
   return `<div class="queue"><h3>${n ? `Dodane ręcznie, czekają na pobranie (${n})` : 'Dodane ręcznie, nie udało się pobrać'}</h3>
-    ${items.map(x => `<div class="qi ${x.status === 'failed' ? 'err' : ''}"><b>${PORTAL[x.portal] || ''}</b><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url.replace(/^https:\/\/(www\.)?/, '').slice(0, 90))}</a>
+    ${(queueOpen ? items : items.slice(0, QUEUE_SHOWN)).map(x => `<div class="qi ${x.status === 'failed' ? 'err' : ''}"><b>${PORTAL[x.portal] || ''}</b><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url.replace(/^https:\/\/(www\.)?/, '').slice(0, 90))}</a>
       <button class="link" data-act="qdel:${x.id}">${x.status === 'failed' ? 'Usuń z listy' : 'Anuluj'}</button>
-      <small>${x.status === 'failed' ? 'Nie udało się: ' + esc(x.note === 'nieobslugiwany link' ? 'to nie jest link do pojedynczego ogłoszenia' : 'ogłoszenie nie zostało pobrane, mogło zostać usunięte z portalu') : (x.note ? 'Pierwsza próba nieudana, kolejna przy następnym pobraniu. ' : '') + 'Pojawi się po pobraniu (' + nextRun() + ').'}</small></div>`).join('')}</div>`;
+      <small>${x.status === 'failed' ? 'Nie udało się: ' + esc(x.note === 'nieobslugiwany link' ? 'to nie jest link do pojedynczego ogłoszenia' : 'ogłoszenie nie zostało pobrane, mogło zostać usunięte z portalu') : (x.note ? 'Pierwsza próba nieudana, kolejna przy następnym pobraniu. ' : '') + 'Pojawi się po pobraniu (' + nextRun() + ').'}</small></div>`).join('')}
+    ${items.length > QUEUE_SHOWN ? `<button class="link" style="align-self:flex-start" data-act="qtoggle" aria-expanded="${queueOpen}">${queueOpen ? 'Zwiń' : `Pokaż wszystkie (${items.length})`}</button>` : ''}</div>`;
 }
 function addHtml(q) {
   const portal = portalOf(q), key = portal && offerKey(portal, q);
@@ -702,6 +705,7 @@ app.addEventListener('click', async e => {
   if (k === 'more') { S.limit += 30; return render(); }
   if (k === 'q') S.q = '';
   if (k === 'qadd') return addToQueue();
+  if (k === 'qtoggle') { queueOpen = !queueOpen; return renderMain(); }
   if (k === 'qdel') return removeFromQueue(v);
   if (k === 'mode') S.mode = v;
   if (k === 'bar') S.bar = !S.bar;
