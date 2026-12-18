@@ -436,7 +436,7 @@ function costLines(c, price) {
   for (const [key, def] of [['storage', 'Komórka / piwnica'], ['parking', 'Miejsce postojowe']]) {
     const it = c[key] || {};
     const paid = it.status === 'obowiazkowa_doplata' || it.status === 'opcjonalna_doplata';
-    L.push([KIND[it.kind] || def, (KIND[it.kind] && it.status === 'nie_wiadomo' ? 'jest, nie wiadomo czy w cenie' : ST[it.status] || 'brak informacji') + (paid ? (it.price_pln ? ' +' + zl(it.price_pln) : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
+    L.push([KIND[it.kind] || def, (KIND[it.kind] && it.status === 'nie_wiadomo' ? 'jest, nie wiadomo czy w cenie' : ST[it.status] || 'brak informacji') + (paid ? (key === 'storage' && it.joint ? ', kwota łącznie z miejscem postojowym' : it.price_pln ? ' +' + zl(it.price_pln) + (key === 'parking' && (c.storage || {}).joint ? ' (łącznie z ' + (c.storage.kind === 'komorka' ? 'komórką' : 'piwnicą') + ')' : '') : ', kwota nieznana') : ''), q(it.quote), it.status === 'obowiazkowa_doplata' ? 'amber' : it.status === 'w_cenie' ? 'green' : '']);
   }
   if (c.public_parking) L.push(['Parking ogólnodostępny', 'nieprzypisany do mieszkania', ` <small>${esc(c.public_parking)}</small>`, '']);
   for (const o of c.other || []) L.push([esc(o.label), (o.required ? 'obowiązkowo' : 'opcjonalnie') + (o.price_pln ? ' +' + zl(o.price_pln) : ''), q(o.quote), o.required ? 'amber' : '']);
