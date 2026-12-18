@@ -9,6 +9,8 @@ Environment:
   PORTALS               optional, comma separated subset of portals to fetch
   LOCAL_INPUT_DIR       optional, read <portal>.json files instead of calling Apify (tests)
 
+Links added by hand on the page (manual_adds) are fetched in every run; PORTALS=manual fetches only them.
+
 List mode (Otodom, Gratka, Adresowo, Nieruchomosci-online): the results page is read directly
 (free) and the scraper is paid only for listings that are not in the database yet; when the page
 cannot be read, the portal is fetched the usual way. "list_check": false in a portal's config
@@ -31,6 +33,7 @@ from db import Supabase, details_row, listing_row  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
 from geo import add_points, add_tram_distance, fetch_trams, mark_precision  # noqa: E402
 from location import Locator  # noqa: E402
+from manual import fetch_manual  # noqa: E402
 from normalize import normalize  # noqa: E402
 from sources import LIST_PORTALS, actor_input, estimate_cost, listed_offers, offer_key, run_actor  # noqa: E402
 
@@ -178,6 +181,22 @@ def main():
                         "est_cost_usd": round(cost, 4),
                         "note": note, "ok": ok, "started_at": run_started})
         print(f"{portal}: fetched {fetched}, usable {len(rows)}, new {len(new)}" + (f" | {note}" if note else ""))
+
+    if not local_dir and (not only or "manual" in only):
+        rows, log = fetch_manual(db, cfg, token, existing, run_started)
+        for r in rows:
+            if r["id"] in touched:  # the same listing came from a search in this run
+                touched[r["id"]]["manual"] = True
+                continue
+            if r["id"] in existing:  # known under a link that looked different
+                touched[r["id"]] = dict(existing[r["id"]], manual=True)
+                continue
+            touched[r["id"]] = dict(r, first_seen=run_started, last_seen=run_started)
+            details.append(details_row(r, run_started))
+        if only == {"manual"}:  # a run of the queue alone is not a full fetch: keep "new since" where it was
+            for e in log:
+                e["ok"] = False
+        run_log += log
 
     # copies, so that the comparison with "existing" below notices new clusters and locations
     all_listings = {k: dict(v) for k, v in existing.items()}
