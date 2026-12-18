@@ -139,6 +139,14 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .lb .count{position:absolute;left:50%;transform:translateX(-50%);bottom:calc(14px + env(safe-area-inset-bottom));background:rgba(0,0,0,.65);color:#fff;font-size:13px;padding:5px 10px;border-radius:8px}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(24px + env(safe-area-inset-bottom));background:var(--ink);color:#fff;padding:11px 16px;border-radius:10px;font-size:14px;z-index:50;max-width:calc(100% - 28px);box-shadow:0 6px 20px rgba(0,0,0,.3);overflow-wrap:anywhere}
 @media (max-width:520px){.panel .head .icon-btn{padding:0 9px}.panel .head .lbl{display:none}}
+.queue{background:#fff;border:1px solid var(--line);border-radius:14px;padding:14px 16px;margin:0 0 16px;display:flex;flex-direction:column;gap:8px}
+.queue h3{margin:0;font-size:15px}
+.queue .qi{display:flex;flex-wrap:wrap;align-items:center;gap:4px 12px;font-size:13px;padding:6px 0;border-top:1px solid #EEF0F3}
+.queue .qi a{overflow-wrap:anywhere;flex:1 1 260px;min-width:0}
+.queue .qi small{color:var(--muted);flex-basis:100%}
+.queue .qi.err small{color:#9B1C1C}
+.addbox{background:#fff;border:1px solid var(--line);border-radius:14px;padding:18px;display:flex;flex-direction:column;gap:10px;align-items:flex-start;max-width:640px}
+.addbox p{margin:0}
 [hidden]{display:none!important}
 @media (max-width:640px){.wrap{padding:0 14px}.row>b{min-width:100%}.kv{grid-template-columns:1fr 1fr}}
 </style>
@@ -191,6 +199,31 @@ const linkKey = u => {
   return m ? m[1] : path.replace(/^https?:\/\/(www\.)?/, '').toLowerCase();
 };
 const isLink = q => /^https?:\/\//i.test(q.trim());
+const HOSTS = { 'otodom.pl': 'otodom', 'olx.pl': 'olx', 'gratka.pl': 'gratka', 'adresowo.pl': 'adresowo', 'nieruchomosci-online.pl': 'nol' };
+// same rules as portal_of() and offer_key() in pipeline/sources.py
+const portalOf = u => { const m = String(u || '').trim().toLowerCase().match(/^https:\/\/([a-z0-9-]+\.)*([a-z0-9-]+\.pl)\//); return m ? HOSTS[m[2]] || null : null; };
+const offerKey = (portal, u) => {
+  const path = String(u || '').trim().split('?')[0].split('#')[0].replace(/\/+$/, '');
+  const re = { otodom: /-(ID[0-9A-Za-z]+)$/, gratka: /\/o[bi]\/(\d+)$/, adresowo: /-([a-z0-9]+)$/, nol: /\/(\d{6,9})\.html$/, olx: /-(ID[0-9A-Za-z]+)\.html$/ }[portal];
+  const m = re && path.match(re); return m ? m[1] : null;
+};
+// photo strips: a short custom slide, the browser's own smooth scroll is slow
+function slide(track, dir) {
+  const w = track.clientWidth, n = track.children.length; if (!w || !n) return;
+  const from = track.scrollLeft, cur = track._to != null ? track._to : Math.round(from / w);
+  const to = Math.max(0, Math.min(n - 1, cur + dir)); track._to = to;
+  const target = to * w, t0 = performance.now(), ms = 170;
+  if (matchMedia('(prefers-reduced-motion: reduce)').matches) { track.scrollLeft = target; track._to = null; return; }
+  track.style.scrollSnapType = 'none';
+  cancelAnimationFrame(track._raf);
+  const step = now => {
+    const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    track.scrollLeft = from + (target - from) * e;
+    if (k < 1) track._raf = requestAnimationFrame(step);
+    else { track.style.scrollSnapType = ''; track._to = null; }
+  };
+  track._raf = requestAnimationFrame(step);
+}
 function toast(msg, ms = 3500) { document.querySelector('.toast')?.remove(); const p = document.createElement('div'); p.className = 'toast'; p.setAttribute('role', 'status'); p.textContent = msg; document.body.appendChild(p); setTimeout(() => p.remove(), ms); }
 // offer from a shared link (#oferta=<listing id>), opened once the data is loaded
 const hashOffer = () => { const m = location.hash.match(/^#oferta=(.+)$/); try { return m ? decodeURIComponent(m[1]) : null; } catch { return null; } };
@@ -231,12 +264,13 @@ async function loadData() {
 }
 async function loadDataInner() {
   app.innerHTML = '<p class="empty">Ładowanie ofert…</p>';
-  const [cl, li, fl, ru, co] = await Promise.all([
+  const [cl, li, fl, ru, co, qu] = await Promise.all([
     sb.from('clusters').select('*'),
     sb.from('listings').select('id,cluster_id,portal,url,price,prev_price,is_private,agency,street,first_seen,posted_at,image_url,title').limit(10000),
     sb.from('flags').select('listing_id,kind'),
     sb.from('runs').select('started_at,ok').order('started_at', { ascending: false }).limit(20),
     sb.from('listing_details').select('listing_id,costs,images').limit(10000),
+    sb.from('manual_adds').select('id,url,portal,key,status,note,listing_id,created_at,done_at').order('created_at', { ascending: false }).limit(50),
   ]);
   const err = cl.error || li.error || fl.error || ru.error || co.error;
   if (err) { app.innerHTML = `<p class="empty">Błąd: ${esc(err.message)}</p>`; return; }
@@ -263,13 +297,14 @@ async function loadDataInner() {
       costs: (mem.find(m => costsBy[m.id]) || {}).id ? costsBy[mem.find(m => costsBy[m.id]).id] : null,
       images: (() => { const out = []; for (const m of mem) for (const u of imagesBy[m.id] || []) if (!out.includes(u)) out.push(u); if (!out.length) { const u = c.image_url || mem.find(m => m.image_url)?.image_url; if (u) out.push(u); } return out; })(),
       undated: !c.posted_at,
+      hid: !!c.reject_reason && !c.manual, // added by hand: shown even when a filter would hide it
       dayKey: localDay(c.posted_at || c.first_seen),
       isNewFlat: newMem.length > 0 && firstSeen >= lastStart - 1000,
       newPortals: [...new Set(newMem.map(m => m.portal))],
     };
   });
   apts.forEach(a => { a.isNew = a.newPortals.length > 0; });
-  D = { apts, flags, lastRun };
+  D = { apts, flags, lastRun, queue: qu.error ? [] : qu.data || [] };
   render();
   openWanted();
 }
@@ -312,7 +347,7 @@ function filtered() {
     if (S.view === 'fav') return fav;
     if (S.view === 'rej') return rej;
     if (rej) return false;
-    if (S.hidden ? !a.reject_reason : !!a.reject_reason) return false;
+    if (S.hidden ? !a.hid : a.hid) return false;
     if (S.year === '1995' && a.year_tag !== '1995+') return false;
     if (S.year === 'old' && a.year_tag !== 'starsze') return false;
     if (S.year === 'unk' && a.year_tag !== 'rok nieznany') return false;
@@ -335,7 +370,44 @@ function filtered() {
 const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data-act="${act}">${esc(label)}</button>`;
 
 const mapJs = () => import('./map.js?v=' + Math.floor(Date.now() / 36e5));
-const mapCtx = () => ({ sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render });
+const mapCtx = () => ({ hidden: a => a.hid, sb, esc, zl, rooms, floorTxt, streetOf, isFlag, narrow, open: openDetail, openId: () => openId, rerender: render });
+
+function queueHtml() {
+  const week = Date.now() - 7 * 864e5;
+  const items = (D.queue || []).filter(x => x.status === 'pending' || (x.status === 'failed' && new Date(x.done_at || x.created_at) > week));
+  if (!items.length) return '';
+  const n = items.filter(x => x.status === 'pending').length;
+  return `<div class="queue"><h3>${n ? `Dodane ręcznie, czekają na pobranie (${n})` : 'Dodane ręcznie, nie udało się pobrać'}</h3>
+    ${items.map(x => `<div class="qi ${x.status === 'failed' ? 'err' : ''}"><b>${PORTAL[x.portal] || ''}</b><a href="${esc(x.url)}" target="_blank" rel="noopener">${esc(x.url.replace(/^https:\/\/(www\.)?/, '').slice(0, 90))}</a>
+      <button class="link" data-act="qdel:${x.id}">${x.status === 'failed' ? 'Usuń z listy' : 'Anuluj'}</button>
+      <small>${x.status === 'failed' ? 'Nie udało się: ' + esc(x.note === 'nieobslugiwany link' ? 'to nie jest link do pojedynczego ogłoszenia' : 'ogłoszenie nie zostało pobrane, mogło zostać usunięte z portalu') : (x.note ? 'Pierwsza próba nieudana, kolejna przy następnym pobraniu. ' : '') + 'Pojawi się po pobraniu (' + nextRun() + ').'}</small></div>`).join('')}</div>`;
+}
+function addHtml(q) {
+  const portal = portalOf(q), key = portal && offerKey(portal, q);
+  if (!portal) return `<div class="addbox"><p><b>Tego ogłoszenia nie ma w bazie.</b></p><p class="msg">Dodawać można linki z Otodom, OLX, Gratki, Adresowo i Nieruchomosci-online.</p></div>`;
+  if (!key) return `<div class="addbox"><p><b>Tego ogłoszenia nie ma w bazie.</b></p><p class="msg">To wygląda na link do wyszukiwania albo listy, a nie do pojedynczego ogłoszenia na ${PORTAL[portal]}. Otwórz ogłoszenie i skopiuj jego adres.</p></div>`;
+  const inQ = (D.queue || []).find(x => x.portal === portal && x.key === key && x.status === 'pending');
+  if (inQ) return `<div class="addbox"><p><b>To ogłoszenie czeka już w kolejce.</b></p><p class="msg">Pojawi się po pobraniu (${nextRun()}).</p></div>`;
+  return `<div class="addbox"><p><b>Tego ogłoszenia nie ma w bazie.</b></p>
+    <p class="msg">Ogłoszenie z ${PORTAL[portal]} zostanie pobrane przy najbliższym pobraniu (${nextRun()}) i pokaże się na liście z oznaczeniem „Dodane ręcznie”, także jeśli nie pasuje do filtrów.</p>
+    <button class="primary" style="padding:0 18px" data-act="qadd">Dodaj do bazy</button></div>`;
+}
+async function addToQueue() {
+  const url = S.q.trim().split('#')[0].split('?')[0], portal = portalOf(url), key = portal && offerKey(portal, url);
+  if (!key) return;
+  const btn = app.querySelector('[data-act="qadd"]'); if (btn) btn.disabled = true;
+  const { data, error } = await sb.from('manual_adds').insert({ url, portal, key }).select('id,url,portal,key,status,note,listing_id,created_at,done_at').single();
+  if (error && error.code !== '23505') { if (btn) btn.disabled = false; return toast('Nie udało się dodać: ' + error.message, 6000); }
+  if (!error) D.queue.unshift(data);
+  else { const { data: q2 } = await sb.from('manual_adds').select('id,url,portal,key,status,note,listing_id,created_at,done_at').order('created_at', { ascending: false }).limit(50); D.queue = q2 || D.queue; }
+  S.q = ''; const inp = document.getElementById('q'); if (inp) inp.value = ''; document.getElementById('qclear').hidden = true;
+  renderMain(); toast(error ? 'To ogłoszenie już czeka w kolejce' : 'Dodane do kolejki, pojawi się po najbliższym pobraniu');
+}
+async function removeFromQueue(id) {
+  const { error } = await sb.from('manual_adds').delete().eq('id', id);
+  if (error) return toast('Nie udało się usunąć: ' + error.message, 6000);
+  D.queue = D.queue.filter(x => String(x.id) !== String(id)); renderMain();
+}
 
 function mainHtml(list) {
   const q = S.q.trim(), mapMode = S.mode === 'map';
@@ -347,7 +419,8 @@ function mainHtml(list) {
   const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
   return `
     <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych i odrzuconych)` : `${plural(list.length)} pasuje do filtrów${S.hidden ? ' (tylko ukryte: poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
-    ${list.length ? '' : `<p class="empty">${!q ? 'Brak mieszkań dla tych filtrów.' : isLink(q) ? 'Tego ogłoszenia nie ma w bazie.' : 'Brak wyników.'}</p>`}
+    ${q ? '' : queueHtml()}
+    ${list.length ? '' : isLink(q) ? addHtml(q) : `<p class="empty">${!q ? 'Brak mieszkań dla tych filtrów.' : 'Brak wyników.'}</p>`}
     ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
       ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
       <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
@@ -369,8 +442,8 @@ function renderMain() {
 
 function render() {
   const list = filtered();
-  const visible = D.apts.filter(a => !a.reject_reason && !isFlag(a, 'rejected'));
-  const hiddenN = D.apts.filter(a => a.reject_reason).length;
+  const visible = D.apts.filter(a => !a.hid && !isFlag(a, 'rejected'));
+  const hiddenN = D.apts.filter(a => a.hid).length;
   const favN = D.apts.filter(a => isFlag(a, 'favorite')).length, rejN = D.apts.filter(a => isFlag(a, 'rejected')).length;
   const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden;
   const mapMode = S.mode === 'map', filters = !mapMode || S.bar;
@@ -404,6 +477,7 @@ function tagsOf(a) {
   const t = [];
   if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
   if (isFlag(a, 'rejected')) t.push(['Odrzucone', '']);
+  if (a.manual) t.push(['Dodane ręcznie', 'blue']);
   if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
   if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
   t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
@@ -554,7 +628,7 @@ async function drawDetail() {
       if (act === 'close') return closeDetail();
       if (act === 'share') return shareOffer(a);
       if (act === 'zoom') return openLightbox(imgs, track ? Math.round(track.scrollLeft / track.clientWidth) : 0);
-      if (act === 'prev' || act === 'next') track.scrollBy({ left: (act === 'next' ? 1 : -1) * track.clientWidth, behavior: 'smooth' });
+      if (act === 'prev' || act === 'next') slide(track, act === 'next' ? 1 : -1);
       if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
       if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); }
     };
@@ -588,7 +662,7 @@ function openLightbox(imgs, start = 0) {
   el.addEventListener('wheel', e => e.preventDefault(), { passive: false });
   el.addEventListener('click', e => {
     const b = e.target.closest('[data-lb]');
-    if (b) return b.dataset.lb === 'x' ? closeLightbox() : tr.scrollBy({ left: Number(b.dataset.lb) * tr.clientWidth, behavior: 'smooth' });
+    if (b) return b.dataset.lb === 'x' ? closeLightbox() : slide(tr, Number(b.dataset.lb));
     if (!e.target.closest('img')) closeLightbox();
   });
   el.querySelector('.x').focus();
@@ -603,7 +677,7 @@ document.addEventListener('keydown', e => {
   const lb = document.getElementById('lb');
   if (lb) {
     if (e.key === 'Escape') closeLightbox();
-    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { const tr = lb.querySelector('.track'); tr.scrollBy({ left: (e.key === 'ArrowRight' ? 1 : -1) * tr.clientWidth, behavior: 'smooth' }); e.preventDefault(); }
+    if (e.key === 'ArrowRight' || e.key === 'ArrowLeft') { slide(lb.querySelector('.track'), e.key === 'ArrowRight' ? 1 : -1); e.preventDefault(); }
     return;
   }
   if (e.key === 'Enter' && e.target.id === 'q') return e.target.blur();
@@ -613,7 +687,7 @@ document.addEventListener('keydown', e => {
 // ---------- events ----------
 app.addEventListener('click', async e => {
   const nav = e.target.closest('[data-nav]');
-  if (nav && !e.target.closest('#detail')) { const tr = nav.closest('.ph').querySelector('.track'); tr.scrollBy({ left: Number(nav.dataset.nav) * tr.clientWidth, behavior: 'smooth' }); return; }
+  if (nav && !e.target.closest('#detail')) { const tr = nav.closest('.ph').querySelector('.track'); slide(tr, Number(nav.dataset.nav)); return; }
   if (e.target.closest('.plinks a')) return;
   const fl = e.target.closest('[data-flag]');
   if (fl && !e.target.closest('#detail')) {
@@ -627,6 +701,8 @@ app.addEventListener('click', async e => {
   if (k === 'pw') return renderPassword();
   if (k === 'more') { S.limit += 30; return render(); }
   if (k === 'q') S.q = '';
+  if (k === 'qadd') return addToQueue();
+  if (k === 'qdel') return removeFromQueue(v);
   if (k === 'mode') S.mode = v;
   if (k === 'bar') S.bar = !S.bar;
   if (k === 'view') S.view = v;
