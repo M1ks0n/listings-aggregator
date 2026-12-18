@@ -36,7 +36,7 @@ const STYLE = `
 `;
 
 let ready = null, map = null, host = null, group = null, circles = null, ctx = null, pending = [];
-let control = null, tramGroup = null, stops = null, fitted = false;
+let control = null, fitted = false;
 const view = loadView();
 
 function loadView() { try { return JSON.parse(localStorage.getItem('mapview') || '{}'); } catch { return {}; } }
@@ -77,10 +77,8 @@ async function boot() {
   box.innerHTML = '';
   map = L.map(box, { zoomControl: true, maxZoom: 19, minZoom: 10 }).setView(view.c || KRAKOW, view.z || 12);
   fitted = !!view.c;
-  for (const [name, z] of [['area', 410], ['approx', 420], ['trams', 430]]) { map.createPane(name).style.zIndex = z; map.getPane(name).style.pointerEvents = 'none'; }
-  map.createPane('stops').style.zIndex = 450; // above the tram lines, still clickable for the stop name
-  const osm = L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' });
-  const orto = L.tileLayer.wms(ORTO, { layers: 'Raster', format: 'image/jpeg', version: '1.1.1', maxZoom: 19, attribution: 'Ortofotomapa: <a href="https://www.geoportal.gov.pl">GUGiK</a>' });
+  panes(map);
+  const { osm, orto } = bases();
   (view.base === 'orto' ? orto : osm).addTo(map);
   control = L.control.layers({ 'Mapa': osm, 'Zdjęcia lotnicze': orto }, {}, { collapsed: ctx.narrow() }).addTo(map);
   circles = L.layerGroup().addTo(map);
@@ -88,7 +86,37 @@ async function boot() {
     showCoverageOnHover: false, spiderfyOnMaxZoom: true, maxClusterRadius: z => z >= 15 ? 10 : z >= 13 ? 34 : 48,
     iconCreateFunction: c => L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="mcl" style="transform:translate(-50%,-50%)">${c.getChildCount()}</div>` }),
   }).addTo(map);
-  const legend = L.control({ position: 'bottomleft' });
+  legendTo(map);
+  map.on('moveend', saveView);
+  map.on('baselayerchange', e => { view.base = e.layer === orto ? 'orto' : 'osm'; saveView(); });
+  map.on('overlayadd overlayremove', e => { (view.off ||= {})[e.name] = e.type === 'overlayremove'; saveView(); });
+  loadLayers().then(rows => {
+    for (const r of rows) {
+      const layer = buildLayer(map, r.key, r.geojson);
+      if (layer) overlay(r.key === 'area' ? 'Mój obszar' : 'Tramwaje', layer);
+    }
+  });
+}
+
+function overlay(name, layer) {
+  control.addOverlay(layer, name);
+  if (!(view.off || {})[name]) layer.addTo(map);
+}
+
+// shared by the big map and the minimap in the detail panel
+function panes(m) {
+  for (const [name, z] of [['area', 410], ['approx', 420], ['trams', 430]]) { m.createPane(name).style.zIndex = z; m.getPane(name).style.pointerEvents = 'none'; }
+  m.createPane('stops').style.zIndex = 450; // above the tram lines, still clickable for the stop name
+}
+function bases() {
+  const L = window.L;
+  return {
+    osm: L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }),
+    orto: L.tileLayer.wms(ORTO, { layers: 'Raster', format: 'image/jpeg', version: '1.1.1', maxZoom: 19, attribution: 'Ortofotomapa: <a href="https://www.geoportal.gov.pl">GUGiK</a>' }),
+  };
+}
+function legendTo(m) {
+  const L = window.L, legend = L.control({ position: 'bottomleft' });
   legend.onAdd = () => {
     const d = L.DomUtil.create('div', 'maplegend');
     d.innerHTML = '<div><i style="width:14px;height:9px;border:1.5px solid #16181D;border-radius:3px;background:#fff"></i>lokalizacja z ulicą</div>'
@@ -98,44 +126,28 @@ async function boot() {
       + '<div><i style="width:14px;height:0;border-top:3px solid #1D4ED8"></i>mój obszar</div>';
     return d;
   };
-  legend.addTo(map);
-  map.on('moveend', saveView);
-  map.on('baselayerchange', e => { view.base = e.layer === orto ? 'orto' : 'osm'; saveView(); });
-  map.on('overlayadd overlayremove', e => { (view.off ||= {})[e.name] = e.type === 'overlayremove'; saveView(); });
-  map.on('zoomend', syncStops);
-  loadLayers().then(rows => { for (const r of rows) addLayer(r.key, r.geojson); });
+  legend.addTo(m);
 }
-
-function overlay(name, layer) {
-  control.addOverlay(layer, name);
-  if (!(view.off || {})[name]) layer.addTo(map);
-}
-
-function addLayer(key, gj) {
+// area outline or tram layer (tracks + stops; stops only when zoomed in, otherwise they cover the tracks)
+function buildLayer(m, key, gj) {
   const L = window.L;
-  if (key === 'area') {
-    overlay('Mój obszar', L.geoJSON(gj, { pane: 'area', interactive: false,
-      style: f => ({ color: '#1D4ED8', weight: 3, fillColor: '#1D4ED8', fillOpacity: .05 }) }));
-  }
-  if (key === 'trams') {
-    const kind = k => ({ filter: f => f.properties.kind === k, pane: 'trams', interactive: false });
-    const casing = L.geoJSON(gj, { ...kind('track'), style: { color: '#fff', weight: 6, opacity: .9 } });
-    const track = L.geoJSON(gj, { ...kind('track'), style: { color: '#D4111E', weight: 3.5 } });
-    const built = L.geoJSON(gj, { ...kind('construction'), style: { color: '#D4111E', weight: 3.5, dashArray: '3 8' } });
-    stops = L.geoJSON(gj, { filter: f => f.properties.kind === 'stop',
-      pointToLayer: (f, ll) => L.circleMarker(ll, { pane: 'stops', radius: 5.5, color: '#16181D', weight: 2, fillColor: '#FACC15', fillOpacity: 1 }).bindTooltip(f.properties.name, { direction: 'top' }) });
-    tramGroup = L.layerGroup([casing, track, built]);
-    overlay('Tramwaje', tramGroup);
-    syncStops();
-  }
-}
-
-// stops are shown only when zoomed in, otherwise they cover the tracks
-function syncStops() {
-  if (!tramGroup || !stops) return;
-  const want = map.getZoom() >= 14;
-  if (want && !tramGroup.hasLayer(stops)) tramGroup.addLayer(stops);
-  if (!want && tramGroup.hasLayer(stops)) tramGroup.removeLayer(stops);
+  if (key === 'area') return L.geoJSON(gj, { pane: 'area', interactive: false,
+    style: () => ({ color: '#1D4ED8', weight: 3, fillColor: '#1D4ED8', fillOpacity: .05 }) });
+  if (key !== 'trams') return null;
+  const kind = k => ({ filter: f => f.properties.kind === k, pane: 'trams', interactive: false });
+  const casing = L.geoJSON(gj, { ...kind('track'), style: { color: '#fff', weight: 6, opacity: .9 } });
+  const track = L.geoJSON(gj, { ...kind('track'), style: { color: '#D4111E', weight: 3.5 } });
+  const built = L.geoJSON(gj, { ...kind('construction'), style: { color: '#D4111E', weight: 3.5, dashArray: '3 8' } });
+  const st = L.geoJSON(gj, { filter: f => f.properties.kind === 'stop',
+    pointToLayer: (f, ll) => L.circleMarker(ll, { pane: 'stops', radius: 5.5, color: '#16181D', weight: 2, fillColor: '#FACC15', fillOpacity: 1 }).bindTooltip(f.properties.name, { direction: 'top' }) });
+  const grp = L.layerGroup([casing, track, built]);
+  const sync = () => {
+    const want = m.getZoom() >= 14;
+    if (want && !grp.hasLayer(st)) grp.addLayer(st);
+    if (!want && grp.hasLayer(st)) grp.removeLayer(st);
+  };
+  m.on('zoomend', sync); sync();
+  return grp;
 }
 
 const label = a => Math.round(a.price / 1000) + ' tys. · ' + Math.round(a.area) + ' m²';
@@ -193,7 +205,8 @@ function draw(list) {
     <div class="row">${off.map(a => `<button class="chip" data-open="${ctx.esc(a.cluster_id)}">${label(a)} · ${ctx.esc(a.location_label || 'dzielnica nieznana')}</button>`).join('')}</div>`;
 }
 
-// Small map in the detail panel: the apartment's point (or circle) with tram tracks around it.
+// Small map in the detail panel: the same base map and layers as the big map
+// (tram tracks and stops, my area, aerial photos), with only this one apartment.
 let miniMap = null;
 export async function minimap(el, a, context) {
   ctx = context;
@@ -203,14 +216,29 @@ export async function minimap(el, a, context) {
   try { if (miniMap) miniMap.remove(); } catch {}
   miniMap = L.map(el, { scrollWheelZoom: false, maxZoom: 19, minZoom: 10 }).setView(at, approx ? 14 : 16);
   const m = miniMap;
-  L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>' }).addTo(m);
-  m.createPane('trams').style.zIndex = 430; m.getPane('trams').style.pointerEvents = 'none';
-  if (approx) L.circle(at, { radius: a.geo_radius || 500, interactive: false, color: '#16181D', weight: 1.5, dashArray: '5 6', fillOpacity: .1 }).addTo(m);
-  else L.marker(at, { interactive: false, keyboard: false, icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin">${label(a)}</div>` }) }).addTo(m);
-  loadLayers().then(rows => {
-    if (miniMap !== m || !el.isConnected) return;
-    const tr = rows.find(r => r.key === 'trams'); if (!tr) return;
-    L.geoJSON(tr.geojson, { filter: f => f.properties.kind !== 'stop', pane: 'trams', interactive: false,
-      style: f => ({ color: '#D4111E', weight: 3, dashArray: f.properties.kind === 'construction' ? '3 8' : null }) }).addTo(m);
-  });
+  panes(m);
+  const { osm, orto } = bases();
+  (view.base === 'orto' ? orto : osm).addTo(m);
+  const ctl = L.control.layers({ 'Mapa': osm, 'Zdjęcia lotnicze': orto }, {}, { collapsed: true }).addTo(m);
+  if (approx) L.circle(at, { radius: a.geo_radius || 500, pane: 'approx', interactive: false, color: '#16181D', weight: 2, dashArray: '6 6', fillOpacity: .08 }).addTo(m);
+  else L.marker(at, { interactive: false, keyboard: false, zIndexOffset: 1000, icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin">${label(a)}</div>` }) }).addTo(m);
+  const rows = await loadLayers();
+  if (miniMap !== m || !el.isConnected) return;
+  for (const r of rows) {
+    const layer = buildLayer(m, r.key, r.geojson); if (!layer) continue;
+    const name = r.key === 'area' ? 'Mój obszar' : 'Tramwaje';
+    ctl.addOverlay(layer, name);
+    if (!(view.off || {})[name]) layer.addTo(m);
+  }
+  // frame the apartment together with its nearest tram stop, if it is within walking distance
+  const tr = rows.find(r => r.key === 'trams');
+  if (!approx && tr) {
+    let best = null, bd = Infinity;
+    for (const f of tr.geojson.features || []) {
+      if (f.properties.kind !== 'stop' || f.geometry?.type !== 'Point') continue;
+      const [lon, lat] = f.geometry.coordinates, d = m.distance(at, [lat, lon]);
+      if (d < bd) { bd = d; best = [lat, lon]; }
+    }
+    if (best && bd > 150 && bd <= 1500) m.fitBounds(L.latLngBounds([at, best]), { padding: [40, 40], maxZoom: 16 });
+  }
 }
