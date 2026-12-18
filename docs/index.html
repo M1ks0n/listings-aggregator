@@ -214,17 +214,18 @@ const offerKey = (portal, u) => {
   const re = { otodom: /-(ID[0-9A-Za-z]+)$/, gratka: /\/o[bi]\/(\d+)$/, adresowo: /-([a-z0-9]+)$/, nol: /\/(\d{6,9})\.html$/, olx: /-(ID[0-9A-Za-z]+)\.html$/ }[portal];
   const m = re && path.match(re); return m ? m[1] : null;
 };
-// photo strips: a short custom slide, the browser's own smooth scroll is slow
+// photo strips: a custom slide (the browser's own smooth scroll is slow);
+// gentler on a computer (mouse), quick on a phone
 function slide(track, dir) {
   const w = track.clientWidth, n = track.children.length; if (!w || !n) return;
   const from = track.scrollLeft, cur = track._to != null ? track._to : Math.round(from / w);
   const to = Math.max(0, Math.min(n - 1, cur + dir)); track._to = to;
-  const target = to * w, t0 = performance.now(), ms = 170;
+  const target = to * w, t0 = performance.now(), soft = matchMedia('(pointer:fine)').matches, ms = soft ? 340 : 170;
   if (matchMedia('(prefers-reduced-motion: reduce)').matches) { track.scrollLeft = target; track._to = null; return; }
   track.style.scrollSnapType = 'none';
   cancelAnimationFrame(track._raf);
   const step = now => {
-    const k = Math.min(1, (now - t0) / ms), e = 1 - Math.pow(1 - k, 3);
+    const k = Math.min(1, (now - t0) / ms), e = soft ? (k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2) : 1 - Math.pow(1 - k, 3);
     track.scrollLeft = from + (target - from) * e;
     if (k < 1) track._raf = requestAnimationFrame(step);
     else { track.style.scrollSnapType = ''; track._to = null; }
