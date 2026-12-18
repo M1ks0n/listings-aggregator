@@ -31,28 +31,65 @@ def run_actor(token, actor, inp, max_charge_usd, timeout_s=300):
         return json.loads(resp.read().decode())
 
 
-def listed_offers(search_url, timeout_s=40):
-    """Free check of the Nieruchomosci-online results page: [(offer id, listing url)] in page order.
+LIST_PORTALS = ("nol", "otodom", "gratka", "adresowo")  # portals whose results page is read for free
 
-    The page shows promoted offers first, then the list from the newest, and after the real
-    results it appends similar offers from outside the search; the counter ("36 ogłoszeń")
-    tells where the real results end.
+
+def offer_key(portal, url):
+    """The part of a listing link that stays the same when its title changes (None when unknown)."""
+    path = (url or "").split("?")[0].split("#")[0].rstrip("/")
+    pattern = {"otodom": r"-(ID[0-9A-Za-z]+)$", "gratka": r"/o[bi]/(\d+)$", "adresowo": r"-([a-z0-9]+)$",
+               "nol": r"/(\d{6,9})\.html$"}.get(portal)
+    m = re.search(pattern, path) if pattern else None
+    return m.group(1) if m else None
+
+
+def listed_offers(portal, search_url, timeout_s=40):
+    """Free read of a portal's results page: [(key, listing url, id on the portal or None)] in page order.
+
+    Nieruchomosci-online shows promoted offers first, then the list from the newest, and after the real
+    results it appends similar offers from outside the search; the counter ("36 ogłoszeń") tells where
+    the real results end. Otodom keeps the results as JSON in the page (72 per page when asked), Gratka
+    adds one promoted offer at the end of a page, Adresowo cards carry the numeric id the scraper uses
+    in search mode (a single-listing scrape returns only the code from the link).
     """
+    if portal == "otodom" and "limit=" not in search_url:
+        search_url += ("&" if "?" in search_url else "?") + "limit=72"
     req = urllib.request.Request(search_url, headers={
         "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
                       "Chrome/131.0 Safari/537.36",
         "Accept": "text/html,application/xhtml+xml", "Accept-Language": "pl-PL,pl;q=0.9"})
     with urllib.request.urlopen(req, timeout=timeout_s) as resp:
         html = resp.read().decode("utf-8", "replace")
+    found = []  # (listing url, id on the portal)
+    if portal == "nol":
+        found = [(m.group(0), None) for m in re.finditer(
+            r'https://[a-z0-9-]+\.nieruchomosci-online\.pl/[^"\'<>\s?#]+/\d{6,9}\.html', html)]
+    elif portal == "otodom":
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        items = json.loads(m.group(1))["props"]["pageProps"]["data"]["searchAds"]["items"] if m else []
+        found = [(f"https://www.otodom.pl/pl/oferta/{i['slug']}", None) for i in items if i.get("slug")]
+    elif portal == "gratka":
+        found = [(m.group(0), None) for m in re.finditer(
+            r'https://gratka\.pl/nieruchomosci/[^"\'<>\s\\?#]+/o[bi]/\d+', html)]
+    elif portal == "adresowo":
+        cards = list(re.finditer(r'data-offer-card[^>]*data-id="(\d+)"', html))
+        for n, c in enumerate(cards):
+            end = cards[n + 1].start() if n + 1 < len(cards) else len(html)
+            m = re.search(r'href="(/o/[^"?#]+)"', html[c.start():end])
+            if m:
+                found.append(("https://adresowo.pl" + m.group(1), c.group(1)))
     offers, seen = [], set()
-    for m in re.finditer(r'https://[a-z0-9-]+\.nieruchomosci-online\.pl/[^"\'<>\s?#]+/(\d{6,9})\.html', html):
-        if m.group(1) not in seen:
-            seen.add(m.group(1))
-            offers.append((m.group(1), m.group(0)))
+    for url, pid in found:
+        key = offer_key(portal, url)
+        if key and key not in seen:
+            seen.add(key)
+            offers.append((key, url, pid))
     if not offers:
         raise RuntimeError("no offers found on the results page")
-    count = re.search(r">\s*(\d+)\s+ogłosze", html)
-    return offers[:int(count.group(1))] if count else offers
+    if portal == "nol":
+        count = re.search(r">\s*(\d+)\s+ogłosze", html)
+        return offers[:int(count.group(1))] if count else offers
+    return offers
 
 
 def estimate_cost(portal, n_items):

@@ -128,6 +128,8 @@ def from_adresowo(r):
     loc = r.get("location") or ""
     m = re.search(r"Kraków ([^,]+)", loc)
     street = r.get("street") or ""
+    if not street and re.match(r"(ul|os|al|pl)\.", loc):
+        street = loc.split(",")[0].strip()  # a single-listing scrape gives the street only inside the location
     has_street = bool(re.search(r"\b(ul|os|al|pl)\.", street))
     d.update(title=r.get("title"), price=num(r.get("price")), area=num(r.get("area")),
              area_rounded=True, rooms=int(num(r.get("numberOfRooms")) or 0) or None,

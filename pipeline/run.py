@@ -9,9 +9,10 @@ Environment:
   PORTALS               optional, comma separated subset of portals to fetch
   LOCAL_INPUT_DIR       optional, read <portal>.json files instead of calling Apify (tests)
 
-Nieruchomosci-online: the results page is read directly (free) and the scraper is paid only
-for listings that are not in the database yet; when the page cannot be read, the portal is
-fetched the usual way.
+List mode (Otodom, Gratka, Adresowo, Nieruchomosci-online): the results page is read directly
+(free) and the scraper is paid only for listings that are not in the database yet; when the page
+cannot be read, the portal is fetched the usual way. "list_check": false in a portal's config
+switches it off, "max_new" caps the paid listings per run (default 40, Nieruchomosci-online 15).
 
 Catch-up: when every listing a portal returned was new (so more new ones were probably
 left out), the same run fetches that portal once more with "catchup_items" (default 40).
@@ -31,7 +32,9 @@ from dedupe import build_clusters, cluster  # noqa: E402
 from geo import add_points, fetch_trams, mark_precision  # noqa: E402
 from location import Locator  # noqa: E402
 from normalize import normalize  # noqa: E402
-from sources import actor_input, estimate_cost, listed_offers, run_actor  # noqa: E402
+from sources import LIST_PORTALS, actor_input, estimate_cost, listed_offers, offer_key, run_actor  # noqa: E402
+
+MAX_TRIES = 3  # how many runs may ask the scraper for a listed link that never comes back usable
 
 
 def parse_ts(s):
@@ -84,25 +87,43 @@ def main():
     existing = {r["id"]: r for r in db.select_all("listings")}
     print(f"listings in database: {len(existing)}")
 
+    tries, missed = {}, []
+    try:
+        tries = {(r["portal"], r["key"]): r["tries"] for r in db._req("GET", "list_tries?select=portal,key,tries") or []}
+    except Exception as e:
+        print(f"list_tries not loaded: {type(e).__name__}: {str(e)[:120]}")
+
     run_log, touched, details = [], {}, []
     for portal, pcfg in cfg["portals"].items():
         if only and portal not in only or not pcfg.get("enabled", True):
             continue
         max_items = override or pcfg.get("max_items", 20)
-        note, ok, list_mode = None, True, False
+        note, ok, list_mode, asked = None, True, False, []
         try:
             raw = None
             if local_dir:
                 raw = json.loads((Path(local_dir) / f"{portal}.json").read_text(encoding="utf-8"))
-            elif portal == "nol" and pcfg.get("list_check", True) and not override:
+            elif portal in LIST_PORTALS and pcfg.get("list_check", True) and not override:
                 try:
-                    listed = listed_offers(pcfg["url"])
-                    fresh = [u for i, u in listed if f"nol:{i}" not in existing][:pcfg.get("max_new", 15)]
+                    listed = listed_offers(portal, pcfg["url"])
+                    have = {offer_key(portal, r["url"]) for r in existing.values() if r["portal"] == portal}
+                    fresh = [o for o in listed if o[0] not in have and tries.get((portal, o[0]), 0) < MAX_TRIES]
+                    fresh = fresh[:pcfg.get("max_new", 15 if portal == "nol" else 40)]
                     raw = run_actor(token, pcfg["actor"],
-                                    {"startUrls": [{"url": u} for u in fresh], "maxItems": len(fresh),
+                                    {"startUrls": [{"url": u} for _, u, _ in fresh], "maxItems": 2 * len(fresh),
                                      "extractDetails": True},
-                                    round(estimate_cost(portal, len(fresh)) * 1.5, 3)) if fresh else []
+                                    round(estimate_cost(portal, len(fresh)) * 2, 3)) if fresh else []
+                    raw = [r for r in raw if not r.get("noResults")]  # Gratka adds an empty "search" item
+                    if portal == "adresowo":  # keep the numeric ids that the search mode gave so far
+                        ids = {k: pid for k, _, pid in fresh if pid}
+                        for r in raw:
+                            pid = ids.get(offer_key(portal, r.get("propertyUrl")))
+                            if pid:
+                                r["offerId"] = pid
                     list_mode, note = True, f"lista: {len(listed)} ofert, nowych {len(fresh)}"
+                    asked = [k for k, _, _ in fresh]
+                    if have and not any(o[0] in have for o in listed):
+                        note += "; mozliwa luka: zadna oferta z listy nie byla znana"
                 except Exception as e:
                     raw, note = None, f"lista niedostepna ({type(e).__name__}: {str(e)[:80]}), pobrano zwykla droga"
             if raw is None:
@@ -113,6 +134,10 @@ def main():
         except Exception as e:  # keep going with the other portals
             raw, ok, note = [], False, f"blad: {type(e).__name__}: {str(e)[:200]}"
         rows = normalize(portal, raw)
+        if list_mode and asked:  # links the scraper gave nothing usable for: after MAX_TRIES they are left alone
+            got = {offer_key(portal, r["url"]) for r in rows}
+            missed += [{"portal": portal, "key": k, "tries": tries.get((portal, k), 0) + 1, "last_try": run_started}
+                       for k in asked if k not in got]
         new = [r for r in rows if r["id"] not in existing]
         known_from_portal = any(r["portal"] == portal for r in existing.values())
         fetched, cost = len(raw), (0 if local_dir or (list_mode and not raw) else estimate_cost(portal, len(raw)))
@@ -194,6 +219,11 @@ def main():
     db.delete_where("clusters", "updated_at=lt." + run_started.replace("+", "%2B"))
     if run_log:
         db.insert("runs", run_log)
+    if missed:
+        try:
+            db.upsert("list_tries", missed, "portal,key")
+        except Exception as e:
+            print(f"list_tries not saved: {type(e).__name__}: {str(e)[:120]}")
     refresh_trams(db, now)
 
     visible = sum(1 for c in clusters if not c["reject_reason"])
