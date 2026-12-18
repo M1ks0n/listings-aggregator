@@ -153,7 +153,7 @@ const dayLabel = key => {
   return diff === 0 ? 'Dziś, ' + txt : diff === 1 ? 'Wczoraj, ' + txt : txt;
 };
 // planned starts of the fetch workflow in UTC (keep in sync with .github/workflows/fetch.yml)
-const RUN_SLOTS_UTC = [[6, 23], [14, 23]];
+const RUN_SLOTS_UTC = [[6, 23], [10, 23], [14, 23], [18, 23]];
 const nextRun = () => {
   const now = new Date();
   // GitHub starts scheduled jobs late (usually 30-50 minutes), so the expected time is the start plus 37 minutes
