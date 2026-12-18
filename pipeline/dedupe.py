@@ -104,7 +104,8 @@ def cluster(listings):
 
 
 def lead_order(l):
-    return (not l.get("is_private"), PORTAL_ORDER.get(l["portal"], 9), l.get("first_seen") or "")
+    # listings still up first, so an apartment shows the price of a live listing
+    return (l.get("status") == "ended", not l.get("is_private"), PORTAL_ORDER.get(l["portal"], 9), l.get("first_seen") or "")
 
 
 def build_clusters(listings, assignment, min_price_per_m2=7000, max_price=None, min_area=None):
@@ -129,7 +130,9 @@ def build_clusters(listings, assignment, min_price_per_m2=7000, max_price=None, 
         area = float((unrounded[0] if unrounded else lead)["area"])
         prices = [float(m["price"]) for m in members]
         reason = None
-        if floors and min(floors) <= 0:
+        if all(m.get("status") == "ended" for m in members):
+            reason = "nieaktualne"  # every listing of the apartment is gone from the portals
+        elif floors and min(floors) <= 0:
             reason = "parter"
         elif loc_status == "out":
             reason = "poza obszarem"
