@@ -23,6 +23,8 @@ const STYLE = `
 .mini{width:230px;cursor:pointer;font-size:13px;display:flex;flex-direction:column;gap:4px}
 .mini img{width:100%;aspect-ratio:16/10;object-fit:cover;border-radius:8px;background:#E5E7EB;display:block}
 .mini .price{font-size:18px}
+.mini.gone img{filter:grayscale(1);opacity:.8}
+.mini .gonebar{background:#EEF0F3;color:#4B5563;text-align:center;font-size:12.5px;padding:4px 6px;border-radius:6px}
 .mini .sub{color:var(--muted);font-size:12px}
 .mini .go{font-weight:600;color:var(--blue)}
 .minitip{padding:8px;border-radius:12px}
@@ -154,8 +156,9 @@ const label = a => Math.round(a.price / 1000) + ' tys. · ' + Math.round(a.area)
 
 function mini(a) {
   const { esc, zl } = ctx, img = (a.images || [])[0];
-  return `<div class="mini" data-mini="${esc(a.cluster_id)}">
-    ${img ? `<img referrerpolicy="no-referrer" src="${esc(img)}" alt="">` : ''}
+  const gone = a.reject_reason === 'nieaktualne'; // every listing of the apartment has ended
+  return `<div class="mini${gone ? ' gone' : ''}" data-mini="${esc(a.cluster_id)}">
+    ${gone ? '<div class="gonebar">Ogłoszenie nieaktualne</div>' : ''}${img ? `<img referrerpolicy="no-referrer" src="${esc(img)}" alt="">` : ''}
     <div class="price">${zl(a.price)}</div>
     <div class="sub">${zl(a.price / a.area)}/m² · ${a.priv ? 'oferta prywatna' : 'agencja'}${a.mem.length > 1 ? ' · ' + a.mem.length + ' ogłoszenia' : ''}</div>
     <div>${[String(a.area).replace('.', ',') + ' m²', ctx.rooms(a.rooms), ctx.floorTxt(a.floor, a.total_floors)].filter(Boolean).join(' · ')}</div>
@@ -183,7 +186,7 @@ function draw(list) {
   ring(sel);
   for (const a of on) {
     const approx = a.geo_precision === 'approx';
-    const cls = [approx ? 'approx' : '', ctx.hidden(a) ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
+    const cls = [approx ? 'approx' : '', ctx.hidden(a) || a.reject_reason === 'nieaktualne' ? 'hid' : ctx.isFlag(a, 'favorite') ? 'fav' : a.isNew ? 'new' : '',
       a.priv ? 'priv' : '', ctx.openId() === a.cluster_id ? 'sel' : ''].join(' ');
     const m = L.marker([a.lat, a.lon], { icon: L.divIcon({ className: 'pinwrap', iconSize: [0, 0], html: `<div class="pin ${cls}">${label(a)}</div>` }), keyboard: false });
     if (ctx.narrow()) {
