@@ -59,7 +59,7 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .card .ph .prev{left:8px}.card .ph .next{right:8px}
 .card .ph .count{position:absolute;right:8px;bottom:8px;background:rgba(0,0,0,.6);color:#fff;font-size:12px;padding:3px 7px;border-radius:6px}
 .card .ph .noph{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:13px}
-.card .ph .badge{position:absolute;left:10px;top:10px}
+.card .ph .badges{position:absolute;left:10px;top:10px;display:flex;flex-direction:column;gap:5px;align-items:flex-start}
 .card .body{padding:14px 16px 16px;display:flex;flex-direction:column;gap:8px}
 .badge{display:inline-block;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;color:#fff;background:var(--blue);padding:4px 8px;border-radius:6px}
 .top-line{display:flex;justify-content:space-between;align-items:flex-start;gap:10px}
@@ -157,6 +157,10 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .hist td:last-child{text-align:right;white-space:nowrap;padding-right:0}
 .hist small{color:var(--muted);display:block}
 .hist .down{color:#166534}.hist .up{color:#9B1C1C}
+.badge.chg{background:#374151}.badge.down{background:#166534}.badge.up{background:#9A4B00}.badge.end{background:#7F1D1D}
+.card.chg{border:2px solid #9CA3AF}
+.hist tr.fresh td{font-weight:600}.hist i{font-style:normal;font-size:11px;color:#fff;background:#374151;border-radius:5px;padding:1px 6px;margin-left:4px;white-space:nowrap}
+.stat.chgs .num{color:#FCD34D}
 .hist tr.more{display:none}.hist.open tr.more{display:table-row}
 [hidden]{display:none!important}
 @media (max-width:640px){.wrap{padding:0 14px}.row>b{min-width:100%}.kv{grid-template-columns:1fr 1fr}}
@@ -171,6 +175,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { makeAuth } from './auth.js';
 import { makeCosts } from './costs.js';
+import { makeChanges, priceMove, unread } from './changes.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
 
 const PORTAL = { otodom: 'Otodom', olx: 'OLX', adresowo: 'Adresowo', nol: 'Nieruchomosci-online', gratka: 'Gratka' };
@@ -180,6 +185,7 @@ const app = document.getElementById('app');
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const zl = n => n == null ? '' : Math.round(n).toString().replace(/\B(?=(\d{3})+(?!\d))/g, ' ') + ' zł';
 const { costLines, costMini, grossTxt } = makeCosts({ esc, zl });
+const { chgBadge, histHtml } = makeChanges({ zl, PORTAL });
 const plural = n => n === 1 ? '1 mieszkanie' : n + ((n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 10 || n % 100 >= 20)) ? ' mieszkania' : ' mieszkań');
 const rooms = n => !n ? '' : n + (n === 1 ? ' pokój' : n < 5 ? ' pokoje' : ' pokoi');
 const floorTxt = (f, t) => f == null ? 'piętro nieznane' : (f <= 0 ? 'parter' : f + '. piętro') + (t ? ' z ' + t : '');
@@ -253,10 +259,10 @@ const narrow = () => window.matchMedia('(max-width:999px)').matches;
 const { renderLogin, renderPassword } = makeAuth({ sb, app, esc, onLogin: async u => { me = u; await loadData(); }, user: () => me });
 
 function loadPrefs() {
-  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false, q: '', onlyNew: false };
-  try { return Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30, q: '', onlyNew: false }); } catch { return base; }
+  const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false, q: '', onlyNew: false, onlyChg: false };
+  try { const p = Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30, q: '', onlyNew: false, onlyChg: false }); if (p.view === 'rej') p.view = 'all'; return p; } catch { return base; }
 }
-function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify({ ...S, q: '', onlyNew: false })); } catch {} }
+function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify({ ...S, q: '', onlyNew: false, onlyChg: false })); } catch {} }
 
 // ---------- auth ----------
 async function start() {
@@ -286,7 +292,7 @@ async function loadDataInner() {
     sb.from('listing_details').select('listing_id,costs,images').limit(10000),
     sb.from('manual_adds').select('id,url,portal,key,status,note,listing_id,created_at,done_at').order('created_at', { ascending: false }).limit(50),
     sb.from('price_history').select('listing_id,at,event,price,source').order('at').limit(20000),
-    sb.from('seen').select('listing_id').limit(20000), // only this person's rows (RLS)
+    sb.from('seen').select('listing_id,seen_at').limit(20000), // only this person's rows (RLS)
     sb.from('seen_state').select('seen_before').maybeSingle(),
   ]);
   const H = {}; // listing id -> its timeline, oldest first
@@ -307,6 +313,7 @@ async function loadDataInner() {
     sb.from('seen_state').insert({ seen_before: new Date(seenBefore).toISOString() }).then(() => {});
   }
   if (seenBefore == null) seenBefore = lastRun ? new Date(lastRun).getTime() - 1000 : 0; // table not readable: old behaviour
+  const seenAt = Object.fromEntries((se.error ? [] : se.data || []).map(r => [r.listing_id, new Date(r.seen_at).getTime()]));
   const byCluster = {};
   for (const l of li.data) (byCluster[l.cluster_id] ||= []).push(l);
   const flags = { favorite: new Set(), rejected: new Set() };
@@ -322,7 +329,7 @@ async function loadDataInner() {
       costs: (mem.find(m => costsBy[m.id]) || {}).id ? costsBy[mem.find(m => costsBy[m.id]).id] : null,
       images: (() => { const out = []; for (const m of mem) for (const u of imagesBy[m.id] || []) if (!out.includes(u)) out.push(u); if (!out.length) { const u = c.image_url || mem.find(m => m.image_url)?.image_url; if (u) out.push(u); } return out; })(),
       undated: !c.posted_at,
-      hid: !!c.reject_reason && !c.manual, // added by hand: shown even when a filter would hide it
+      auto: !!c.reject_reason && !c.manual, // hidden by a filter; added by hand: shown even when a filter would hide it
       hist: mem.flatMap(m => (H[m.id] || []).map(e => ({ ...e, portal: m.portal }))).sort((x, y) => x.at < y.at ? 1 : -1),
       drop: priceMove(mem.find(m => m.id === c.lead_listing_id) || mem[0], H),
       dayKey: localDay(c.posted_at || c.first_seen),
@@ -330,7 +337,13 @@ async function loadDataInner() {
       newPortals: [...new Set(newMem.map(m => m.portal))],
     };
   });
-  apts.forEach(a => { a.isNew = a.newPortals.length > 0; });
+  apts.forEach(a => {
+    a.isNew = a.newPortals.length > 0;
+    a.hid = a.auto || a.mem.some(m => flags.rejected.has(m.id)); // hidden by a filter or by hand (flag "rejected")
+    // changes this person has not seen; an apartment with every listing ended counts only when it is a favourite
+    a.chg = a.hid && !(a.reject_reason === 'nieaktualne' && a.mem.some(m => flags.favorite.has(m.id))) ? [] : unread(a, seenBefore, seenAt);
+    a.chgDay = a.chg.length ? localDay(a.chg[0].at) : null;
+  });
   D = { apts, flags, lastRun, seen, queue: qu.error ? [] : qu.data || [] };
   render();
   openWanted();
@@ -346,6 +359,11 @@ window.addEventListener('hashchange', () => { wanted = hashOffer(); openWanted()
 
 const isFlag = (a, kind) => a.mem.some(m => D.flags[kind].has(m.id));
 async function toggleFlag(a, kind) {
+  await toggleFlagInner(a, kind);
+  a.hid = a.auto || isFlag(a, 'rejected');
+  if (isFlag(a, 'rejected')) a.chg = []; // hidden by hand: its changes no longer count
+}
+async function toggleFlagInner(a, kind) {
   const on = isFlag(a, kind);
   const ids = a.mem.map(m => m.id);
   if (on) {
@@ -357,26 +375,33 @@ async function toggleFlag(a, kind) {
     const { error } = await sb.from('flags').insert({ listing_id: lead, kind });
     if (error) return alertMsg(error.message);
     D.flags[kind].add(lead);
-    if (kind === 'favorite' && isFlag(a, 'rejected')) return toggleFlag(a, 'rejected');
-    if (kind === 'rejected' && isFlag(a, 'favorite')) return toggleFlag(a, 'favorite');
+    if (kind === 'favorite' && isFlag(a, 'rejected')) return toggleFlagInner(a, 'rejected');
+    if (kind === 'rejected' && isFlag(a, 'favorite')) return toggleFlagInner(a, 'favorite');
   }
 }
 // opening an apartment marks all its listings as seen by this person
 function markSeen(a) {
   if (!a) return;
   const ids = a.mem.map(m => m.id).filter(i => !D.seen.has(i));
-  if (!ids.length) return;
-  ids.forEach(i => D.seen.add(i));
-  a.keepTop = a.isNew; a.isNew = false; a.isNewFlat = false; a.newPortals = [];
-  sb.from('seen').upsert(ids.map(listing_id => ({ listing_id })), { onConflict: 'user_id,listing_id', ignoreDuplicates: true })
-    .then(({ error }) => { if (error) console.warn('seen not saved', error.message); });
+  const warn = ({ error }) => { if (error) console.warn('seen not saved', error.message); };
+  if (a.chg.length) {
+    // seen up to the newest change shown (not the device clock), so changes found later stay unread
+    const seen_at = a.chg[0].at;
+    a.chgKept = a.chg; a.chg = [];
+    a.mem.forEach(m => D.seen.add(m.id));
+    sb.from('seen').upsert(a.mem.map(m => ({ listing_id: m.id, seen_at })), { onConflict: 'user_id,listing_id' }).then(warn);
+  } else if (ids.length) {
+    ids.forEach(i => D.seen.add(i));
+    sb.from('seen').upsert(ids.map(listing_id => ({ listing_id })), { onConflict: 'user_id,listing_id', ignoreDuplicates: true }).then(warn);
+  }
+  if (a.isNew) { a.keepTop = true; a.isNew = false; a.isNewFlat = false; a.newPortals = []; }
 }
 async function markAllSeen() {
   // up to the newest listing on the page, not the device clock (listings fetched later stay new)
-  const newest = Math.max(...D.apts.flatMap(a => a.mem.map(m => new Date(m.first_seen).getTime())));
+  const newest = Math.max(...D.apts.flatMap(a => [...a.mem.map(m => new Date(m.first_seen).getTime()), ...a.chg.map(e => new Date(e.at).getTime())]));
   const { error } = await sb.from('seen_state').upsert({ seen_before: new Date(newest).toISOString() }, { onConflict: 'user_id' });
   if (error) return alertMsg(error.message);
-  D.apts.forEach(a => { a.isNew = false; a.isNewFlat = false; a.newPortals = []; });
+  D.apts.forEach(a => { a.isNew = false; a.isNewFlat = false; a.newPortals = []; a.chg = []; a.chgKept = null; });
   render();
 }
 function alertMsg(m) { const p = document.createElement('div'); p.className = 'empty'; p.textContent = 'Nie udało się zapisać: ' + m; document.body.prepend(p); setTimeout(() => p.remove(), 4000); }
@@ -384,15 +409,15 @@ function alertMsg(m) { const p = document.createElement('div'); p.className = 'e
 // ---------- list ----------
 function filtered() {
   const q = S.q.trim(), words = fold(q).split(/\s+/).filter(Boolean), key = isLink(q) ? linkKey(q) : null;
-  // a search looks through everything in the database, also hidden and rejected apartments
+  // a search looks through everything in the database, also hidden apartments
   let list = D.apts.filter(a => {
     if (key) return a.mem.some(m => linkKey(m.url) === key);
     if (q) return words.every(w => a.hay.includes(w));
-    const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
-    if (S.view === 'fav') return fav;
-    if (S.view === 'rej') return rej;
-    if (rej) return false;
-    if (S.hidden ? !a.hid : a.hid) return false;
+    if (S.view === 'fav') return isFlag(a, 'favorite');
+    const chg = a.chg.length > 0 || !!a.chgKept; // opened this visit: stays until reload
+    if (S.onlyChg && !chg) return false;
+    // a favourite whose listings all ended is hidden, but its change is still shown here
+    if (!(S.onlyChg && !S.hidden) && (S.hidden ? !a.hid : a.hid)) return false;
     if (S.year === '1995' && a.year_tag !== '1995+') return false;
     if (S.year === 'old' && a.year_tag !== 'starsze') return false;
     if (S.year === 'unk' && a.year_tag !== 'rok nieznany') return false;
@@ -405,6 +430,7 @@ function filtered() {
   list.sort((x, y) => {
     if (S.sort === 'price') return x.price - y.price;
     if (S.sort === 'ppm') return ppm(x) - ppm(y);
+    if (S.onlyChg) return dayOf(x) !== dayOf(y) ? (dayOf(x) < dayOf(y) ? 1 : -1) : (y.posted_at || y.first_seen) > (x.posted_at || x.first_seen) ? 1 : -1;
     if (x.dayKey !== y.dayKey) return x.dayKey < y.dayKey ? 1 : -1;
     const xn = x.isNew || !!x.keepTop, yn = y.isNew || !!y.keepTop; // opened this visit: stays in place until reload
     if (xn !== yn) return xn ? -1 : 1;
@@ -414,6 +440,8 @@ function filtered() {
   return list;
 }
 
+// with "Tylko ze zmianą" the list is grouped by the day of the change, not of the listing
+const dayOf = a => S.onlyChg ? a.chgDay || localDay((a.chgKept || [{}])[0].at || a.first_seen) : a.dayKey;
 const chip = (label, on, act) => `<button class="chip" aria-pressed="${on}" data-act="${act}">${esc(label)}</button>`;
 
 const mapJs = () => import('./map.js?v=' + Math.floor(Date.now() / 36e5));
@@ -463,14 +491,14 @@ function mainHtml(list) {
   const q = S.q.trim(), mapMode = S.mode === 'map';
   const shown = list.slice(0, S.limit);
   let groups = [];
-  if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === a.dayKey) g.items.push(a); else groups.push({ key: a.dayKey, items: [a] }); } }
+  if (S.sort === 'new') { for (const a of shown) { const g = groups[groups.length - 1]; if (g && g.key === dayOf(a)) g.items.push(a); else groups.push({ key: dayOf(a), items: [a] }); } }
   else groups = [{ key: null, items: shown }];
   // keep the page as tall as it was, so a redraw does not make the browser jump to the top
   const slotH = document.getElementById('mapslot')?.offsetHeight || 0;
   return `
-    <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych i odrzuconych)` : `${plural(list.length)} pasuje do filtrów${S.onlyNew ? ' (tylko nowe dla Ciebie)' : ''}${S.hidden ? ' (tylko ukryte: nieaktualne, poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
+    <p class="result">${q ? `${plural(list.length)} dla „${esc(q)}” (szukam we wszystkich, także ukrytych)` : `${plural(list.length)} pasuje do filtrów${S.onlyNew ? ' (tylko nowe dla Ciebie)' : ''}${S.onlyChg ? ' (tylko ze zmianą, której jeszcze nie widziałeś; dni to daty zmian)' : ''}${S.hidden ? ' (tylko ukryte: ręcznie, nieaktualne, poza obszarem, parter, podejrzana cena, poza filtrem)' : ''}`}</p>
     ${q ? '' : queueHtml()}
-    ${list.length ? '' : isLink(q) ? addHtml(q) : `<p class="empty">${q ? 'Brak wyników.' : S.onlyNew ? 'Nie ma nowych ofert dla tych filtrów.' : 'Brak mieszkań dla tych filtrów.'}</p>`}
+    ${list.length ? '' : isLink(q) ? addHtml(q) : `<p class="empty">${q ? 'Brak wyników.' : S.onlyChg ? 'Nie ma zmian, których jeszcze nie widziałeś.' : S.onlyNew ? 'Nie ma nowych ofert dla tych filtrów.' : 'Brak mieszkań dla tych filtrów.'}</p>`}
     ${mapMode ? `<div id="mapslot" style="min-height:${slotH}px"></div>` : groups.map(g => `
       ${g.key ? `<div class="day"><h2>${dayLabel(g.key)}</h2><span>${plural(g.items.length)}</span></div>` : '<div style="height:8px"></div>'}
       <div class="grid">${g.items.map(card).join('')}</div>`).join('')}
@@ -492,19 +520,21 @@ function renderMain() {
 
 function render() {
   const list = filtered();
-  const visible = D.apts.filter(a => !a.hid && !isFlag(a, 'rejected'));
+  const visible = D.apts.filter(a => !a.hid);
   const hiddenN = D.apts.filter(a => a.hid).length;
-  const favN = D.apts.filter(a => isFlag(a, 'favorite')).length, rejN = D.apts.filter(a => isFlag(a, 'rejected')).length;
-  const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden && !S.onlyNew;
+  const favN = D.apts.filter(a => isFlag(a, 'favorite')).length;
+  const allNone = !S.onlyPriv && !S.onlyPrimary && !S.hidden && !S.onlyNew && !S.onlyChg;
   const newN = visible.filter(a => a.isNew).length;
+  const chgN = D.apts.filter(a => a.chg.length).length;
   const mapMode = S.mode === 'map', filters = !mapMode || S.bar;
   const main = mainHtml(list);
   app.innerHTML = `
   <header class="top"><div class="wrap">
     <div><h1>Mieszkania Kraków<button class="ibtn" data-act="crit" aria-label="Kryteria wyszukiwania" title="Kryteria wyszukiwania">i</button></h1><p>${esc(me.email)} · <button class="out" data-act="pw">Hasło</button> <button class="out" data-act="logout">Wyloguj</button></p>
-      <p class="runs">Ostatnie pobranie ${D.lastRun ? hhmm(D.lastRun) : '-'} · ${nextRun()}${visible.some(a => a.isNew) ? ' · <button class="out" data-act="seenall">Oznacz wszystkie jako przejrzane</button>' : ''}</p></div>
+      <p class="runs">Ostatnie pobranie ${D.lastRun ? hhmm(D.lastRun) : '-'} · ${nextRun()}${newN || chgN ? ' · <button class="out" data-act="seenall">Oznacz wszystkie jako przejrzane</button>' : ''}</p></div>
     <div class="stats">
       <button class="stat fresh" data-act="show:newonly" title="Pokaż tylko nowe"${newN ? '' : ' disabled'}><span class="num">${newN}</span><span>nowych dla Ciebie</span></button>
+      <button class="stat chgs" data-act="show:chgonly" title="Pokaż tylko ze zmianą"${chgN ? '' : ' disabled'}><span class="num">${chgN}</span><span>zmian dla Ciebie</span></button>
       <div class="stat"><span class="num">${visible.length}</span><span>mieszkań na liście</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.mem.length > 1).length}</span><span>z kilku portali</span></div>
       <div class="stat"><span class="num">${visible.filter(a => a.priv).length}</span><span>z ofertą prywatną</span></div>
@@ -513,9 +543,9 @@ function render() {
   <div class="bar"><div class="wrap">
     <div class="row"><b>Szukaj</b><input class="search" id="q" type="search" placeholder="Tytuł, ulica albo link do ogłoszenia" value="${esc(S.q)}" autocomplete="off" enterkeyhint="search" aria-label="Szukaj po tytule, ulicy albo linku"><button class="chip" data-act="q:clear" id="qclear" ${S.q ? '' : 'hidden'}>Wyczyść</button></div>
     <div class="row"><b>Układ</b>${chip('Lista', !mapMode, 'mode:list')}${chip('Mapa', mapMode, 'mode:map')}${mapMode ? chip(S.bar ? 'Ukryj filtry' : 'Pokaż filtry', S.bar, 'bar:x') : ''}</div>
-    ${filters ? `<div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}${chip(`Odrzucone (${rejN})`, S.view === 'rej', 'view:rej')}</div>
+    ${filters ? `<div class="row"><b>Widok</b>${chip('Wszystkie', S.view === 'all', 'view:all')}${chip(`Ulubione (${favN})`, S.view === 'fav', 'view:fav')}</div>
     <div class="row"><b>Rok budowy</b>${chip('Każdy', S.year === 'all', 'year:all')}${chip('1995+', S.year === '1995', 'year:1995')}${chip('Starsze', S.year === 'old', 'year:old')}${chip('Rok nieznany', S.year === 'unk', 'year:unk')}</div>
-    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip(`Tylko nowe (${newN})`, S.onlyNew, 'show:new')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>` : ''}
+    <div class="row"><b>Pokaż</b>${chip('Wszystkie', allNone, 'show:all')}${chip(`Tylko nowe (${newN})`, S.onlyNew, 'show:new')}${chip(`Tylko ze zmianą (${chgN})`, S.onlyChg, 'show:chg')}${chip('Tylko z ofertą prywatną', S.onlyPriv, 'show:priv')}${chip('Rynek pierwotny', S.onlyPrimary, 'show:prim')}${chip(`Tylko ukryte (${hiddenN})`, S.hidden, 'show:hidden')}</div>` : ''}
     ${mapMode ? '' : `<div class="row"><b>Sortuj</b>${chip('Najnowsze', S.sort === 'new', 'sort:new')}${chip('Najtańsze', S.sort === 'price', 'sort:price')}${chip('Najniższa cena za m²', S.sort === 'ppm', 'sort:ppm')}</div>`}
   </div></div>
   <main class="wrap">${main}</main>
@@ -525,35 +555,10 @@ function render() {
   drawMap(list);
 }
 
-// change of a listing's price against the first price known for it (Otodom: since it was published)
-function priceMove(l, H) {
-  const first = (H[l?.id] || []).find(e => e.price != null);
-  return first && l.price != null && Math.abs(l.price - first.price) >= 1 ? l.price - first.price : 0;
-}
-const EVENT = { added: 'Dodanie ogłoszenia', price: 'Zmiana ceny', ended: 'Zakończenie ogłoszenia', resumed: 'Wznowienie ogłoszenia' };
-const dmy = iso => { const d = new Date(iso); return isNaN(d) ? '' : d.toLocaleDateString('pl-PL', { day: 'numeric', month: 'numeric', year: 'numeric' }); };
-function histHtml(a) {
-  if (!a.hist.length) return '';
-  const many = new Set(a.hist.map(e => e.portal)).size > 1, SHOWN = 6;
-  const rows = a.hist.map((e, i) => {
-    // difference against the previous price of the same listing
-    const prev = e.event === 'price' ? a.hist.slice(i + 1).find(x => x.listing_id === e.listing_id && x.price != null) : null;
-    const d = prev && e.price != null ? e.price - prev.price : 0;
-    const price = e.event === 'added' || e.event === 'price' ? zl(e.price) : '-';
-    return `<tr class="${i >= SHOWN ? 'more' : ''}"><td>${dmy(e.at)}</td><td>${EVENT[e.event] || e.event}${many ? `<small>${PORTAL[e.portal]}</small>` : ''}</td>
-      <td>${price}${d ? `<small class="${d < 0 ? 'down' : 'up'}">${d < 0 ? '▼ −' : '▲ +'}${zl(Math.abs(d))}</small>` : ''}</td></tr>`;
-  }).join('');
-  const fromOtodom = a.hist.some(e => e.source === 'otodom');
-  return `<div class="sec"><h3>Historia ogłoszeń</h3>
-    <table class="hist" id="hist"><thead><tr><th>Data</th><th>Zmiana</th><th style="text-align:right">Cena</th></tr></thead><tbody>${rows}</tbody></table>
-    ${a.hist.length > SHOWN ? `<button class="link" data-act="hist">Pokaż całą historię (${a.hist.length})</button>` : ''}
-    <p class="msg" style="margin:0">${fromOtodom ? 'Ogłoszenia z Otodom: historia z portalu od dodania. ' : ''}Pozostałe zmiany widzi agregator od 16.12.2026, sprawdzając ogłoszenia raz dziennie.</p></div>`;
-}
-
 function tagsOf(a) {
   const t = [];
   if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
-  if (isFlag(a, 'rejected')) t.push(['Odrzucone', '']);
+  if (isFlag(a, 'rejected')) t.push(['Ukryte ręcznie', 'red']);
   if (a.manual) t.push(['Dodane ręcznie', 'blue']);
   if (a.drop) t.push([(a.drop < 0 ? 'Obniżka ' : 'Podwyżka ') + zl(Math.abs(a.drop)), a.drop < 0 ? 'green' : 'amber']);
   if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
@@ -572,12 +577,12 @@ function card(a) {
   const lead = a.mem[0] || {};
   const d = new Date(a.posted_at || a.first_seen);
   const imgs = a.images || [];
-  const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
-  return `<article class="card ${a.isNew ? 'new' : ''}${openId === a.cluster_id ? ' open' : ''}">
+  const fav = isFlag(a, 'favorite'), cb = chgBadge(a);
+  return `<article class="card ${a.isNew ? 'new' : a.chg.length ? 'chg' : ''}${openId === a.cluster_id ? ' open' : ''}">
     <div class="ph">${imgs.length ? `<div class="track">${imgs.map((u, i) => `<img ${i ? 'loading="lazy"' : ''} referrerpolicy="no-referrer" src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-open="${esc(a.cluster_id)}">`).join('')}</div>
       ${imgs.length > 1 ? `<button class="nav prev" data-nav="-1" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-nav="1" aria-label="Następne zdjęcie">›</button>` : ''}
       <span class="count">1 / ${imgs.length}</span>` : '<span class="noph">Brak zdjęć</span>'}
-      ${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}</div>
+      <div class="badges">${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}${cb ? `<span class="badge chg ${cb.cls}">${esc(cb.txt)}</span>` : ''}</div></div>
     <button class="card-main" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
     <div class="body">
       <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div></div>
@@ -592,7 +597,6 @@ function card(a) {
     <div class="plinks">${a.mem.map(m => `<a href="${esc(m.url)}" target="_blank" rel="noopener">${PORTAL[m.portal]} ↗</a>`).join('')}</div>
     <div class="acts">
       <button class="icon-btn ${fav ? 'fav' : ''}" data-flag="favorite" data-id="${esc(a.cluster_id)}" aria-pressed="${fav}">${fav ? '★ Ulubione' : '☆ Do ulubionych'}</button>
-      <button class="icon-btn ${rej ? 'rej' : ''}" data-flag="rejected" data-id="${esc(a.cluster_id)}" aria-pressed="${rej}">${rej ? 'Przywróć' : '✕ Odrzuć'}</button>
     </div></article>`;
 }
 
@@ -639,7 +643,7 @@ async function drawDetail() {
         <button class="icon-btn" data-act="close" aria-label="Zamknij">✕</button>
         <div style="display:flex;gap:8px">
           <button class="icon-btn ${fav ? 'fav' : ''}" data-act="fav" aria-pressed="${fav}">${fav ? '★ Ulubione' : '☆ Do ulubionych'}</button>
-          <button class="icon-btn ${rej ? 'rej' : ''}" data-act="rej" aria-pressed="${rej}">${rej ? 'Przywróć' : 'Odrzuć'}</button>
+          <button class="icon-btn ${rej ? 'rej' : ''}" data-act="rej" aria-pressed="${rej}" title="${rej ? 'Pokaż z powrotem na liście' : 'Ukryj to mieszkanie na liście i mapie'}">${rej ? 'Przywróć' : 'Ukryj'}</button>
           <button class="icon-btn" data-act="share" aria-label="Udostępnij link do tej oferty" title="Udostępnij link do tej oferty"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><span class="lbl">Udostępnij</span></button>
         </div>
       </div>
@@ -688,7 +692,7 @@ async function drawDetail() {
       if (act === 'prev' || act === 'next') slide(track, act === 'next' ? 1 : -1);
       if (act === 'hist') { const t = document.getElementById('hist'); t.classList.toggle('open'); e.target.textContent = t.classList.contains('open') ? 'Zwiń historię' : `Pokaż całą historię (${a.hist.length})`; }
       if (act === 'desc') { document.getElementById('desc').classList.toggle('clip'); e.target.textContent = document.getElementById('desc').classList.contains('clip') ? 'Pokaż cały opis' : 'Zwiń opis'; }
-      if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); }
+      if (act === 'fav' || act === 'rej') { await toggleFlag(a, act === 'fav' ? 'favorite' : 'rejected'); render(); if (act === 'rej' && isFlag(a, 'rejected')) toast('Ukryte ręcznie. Znajdziesz je pod „Tylko ukryte”.'); }
     };
   };
   draw(detCache.get(id) || null);
@@ -774,10 +778,11 @@ app.addEventListener('click', async e => {
   if (k === 'year') S.year = v;
   if (k === 'sort') S.sort = v;
   if (k === 'show') {
-    if (v === 'all') Object.assign(S, { onlyPriv: false, onlyPrimary: false, hidden: false, onlyNew: false });
+    if (v === 'all') Object.assign(S, { onlyPriv: false, onlyPrimary: false, hidden: false, onlyNew: false, onlyChg: false });
+    if (v === 'chg') S.onlyChg = !S.onlyChg;
     if (v === 'new') S.onlyNew = !S.onlyNew;
     // the counter in the header: exactly the apartments it counts, whatever filters were set
-    if (v === 'newonly') Object.assign(S, { onlyNew: true, onlyPriv: false, onlyPrimary: false, hidden: false, view: 'all', year: 'all', q: '' });
+    if (v === 'newonly' || v === 'chgonly') Object.assign(S, { onlyNew: v === 'newonly', onlyChg: v === 'chgonly', sort: v === 'chgonly' ? 'new' : S.sort, onlyPriv: false, onlyPrimary: false, hidden: false, view: 'all', year: 'all', q: '' });
     if (v === 'priv') S.onlyPriv = !S.onlyPriv;
     if (v === 'prim') S.onlyPrimary = !S.onlyPrimary;
     if (v === 'hidden') S.hidden = !S.hidden;
