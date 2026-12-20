@@ -568,7 +568,7 @@ function tagsOf(a) {
   if (a.drop) t.push([(a.drop < 0 ? 'Obniżka ' : 'Podwyżka ') + zl(Math.abs(a.drop)), a.drop < 0 ? 'green' : 'amber']);
   if (a.reject_reason && !gone(a)) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
   if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
-  t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
+  t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year, 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
   if (a.market === 'pierwotny') t.push(['Rynek pierwotny', '']);
   if (a.mem.length > 1) t.push([a.mem.length + ' ogłoszenia', 'green']);
   if (a.costs?.commission?.status === 'do_zaplaty') t.push(['Prowizja', 'amber']);
