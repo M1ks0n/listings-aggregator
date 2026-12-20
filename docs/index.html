@@ -86,6 +86,9 @@ main.wrap{padding-top:18px;padding-bottom:60px}
 .icon-btn.fav{background:var(--orange-bg);border-color:#E8853A;color:var(--orange)}
 .icon-btn.rej{background:#EEF0F3;border-color:#9AA3AF}
 .gal{position:relative;background:#111}
+.gonebar{background:#EEF0F3;color:#4B5563;text-align:center;font-size:14px;padding:7px 8px}
+.card .gonebar{position:absolute;top:0;left:0;right:0;z-index:1;background:rgba(238,240,243,.94)}
+.gone .ph img,.gone .gal img{filter:grayscale(1);opacity:.8}.card.gone .badges{top:44px}
 .gal .track{display:flex;overflow-x:auto;scroll-snap-type:x mandatory;scrollbar-width:none}
 .gal .track::-webkit-scrollbar{display:none}
 .gal img{flex:0 0 100%;width:100%;aspect-ratio:4/3;object-fit:contain;scroll-snap-align:center;background:#111}
@@ -555,13 +558,15 @@ function render() {
   drawMap(list);
 }
 
+const gone = a => a.reject_reason === 'nieaktualne'; // every listing of the apartment has ended
+const GONE = '<div class="gonebar">Ogłoszenie nieaktualne</div>';
 function tagsOf(a) {
   const t = [];
   if (isFlag(a, 'favorite')) t.push(['Ulubione', 'star']);
   if (isFlag(a, 'rejected')) t.push(['Ukryte ręcznie', 'red']);
   if (a.manual) t.push(['Dodane ręcznie', 'blue']);
   if (a.drop) t.push([(a.drop < 0 ? 'Obniżka ' : 'Podwyżka ') + zl(Math.abs(a.drop)), a.drop < 0 ? 'green' : 'amber']);
-  if (a.reject_reason) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
+  if (a.reject_reason && !gone(a)) t.push([REASON[a.reject_reason] || a.reject_reason, 'red']);
   if (a.location_status === 'unknown') t.push(['Lokalizacja niepewna', 'amber']);
   t.push(a.year_tag === '1995+' ? ['Rok ' + a.build_year + ' · 1995+', 'blue'] : [a.build_year ? 'Rok ' + a.build_year : 'Rok nieznany', '']);
   if (a.market === 'pierwotny') t.push(['Rynek pierwotny', '']);
@@ -578,11 +583,11 @@ function card(a) {
   const d = new Date(a.posted_at || a.first_seen);
   const imgs = a.images || [];
   const fav = isFlag(a, 'favorite'), cb = chgBadge(a);
-  return `<article class="card ${a.isNew ? 'new' : a.chg.length ? 'chg' : ''}${openId === a.cluster_id ? ' open' : ''}">
+  return `<article class="card ${a.isNew ? 'new' : a.chg.length ? 'chg' : ''}${gone(a) ? ' gone' : ''}${openId === a.cluster_id ? ' open' : ''}">
     <div class="ph">${imgs.length ? `<div class="track">${imgs.map((u, i) => `<img ${i ? 'loading="lazy"' : ''} referrerpolicy="no-referrer" src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-open="${esc(a.cluster_id)}">`).join('')}</div>
       ${imgs.length > 1 ? `<button class="nav prev" data-nav="-1" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-nav="1" aria-label="Następne zdjęcie">›</button>` : ''}
       <span class="count">1 / ${imgs.length}</span>` : '<span class="noph">Brak zdjęć</span>'}
-      <div class="badges">${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}${cb ? `<span class="badge chg ${cb.cls}">${esc(cb.txt)}</span>` : ''}</div></div>
+      ${gone(a) ? GONE : ''}<div class="badges">${a.isNew ? `<span class="badge">${esc(newTxt(a))}</span>` : ''}${cb ? `<span class="badge chg ${cb.cls}">${esc(cb.txt)}</span>` : ''}</div></div>
     <button class="card-main" data-open="${esc(a.cluster_id)}" aria-label="Szczegóły: ${esc(zl(a.price))}, ${esc(a.location_label || '')}">
     <div class="body">
       <div class="top-line"><div><div class="price">${zl(a.price)}</div><div class="ppm">${zl(a.price / a.area)}/m²${a.price_min !== a.price_max ? ' · ' + zl(a.price_min) + ' - ' + zl(a.price_max) : ''}</div></div>
@@ -638,7 +643,7 @@ async function drawDetail() {
     const fav = isFlag(a, 'favorite'), rej = isFlag(a, 'rejected');
     box.innerHTML = `
     <div class="scrim" data-act="close"></div>
-    <aside class="panel" role="dialog" aria-modal="true" aria-label="Szczegóły mieszkania">
+    <aside class="panel${gone(a) ? ' gone' : ''}" role="dialog" aria-modal="true" aria-label="Szczegóły mieszkania">
       <div class="head">
         <button class="icon-btn" data-act="close" aria-label="Zamknij">✕</button>
         <div style="display:flex;gap:8px">
@@ -647,7 +652,7 @@ async function drawDetail() {
           <button class="icon-btn" data-act="share" aria-label="Udostępnij link do tej oferty" title="Udostępnij link do tej oferty"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 15V3M7 8l5-5 5 5M5 13v6a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-6"/></svg><span class="lbl">Udostępnij</span></button>
         </div>
       </div>
-      ${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-act="zoom">`).join('')}</div>
+      ${gone(a) ? GONE : ''}${imgs.length ? `<div class="gal"><div class="track" id="track">${imgs.map((u, i) => `<img referrerpolicy="no-referrer" ${i > 1 ? 'loading="lazy"' : ''} src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-act="zoom">`).join('')}</div>
         <button class="zoom" data-act="zoom" aria-label="Powiększ zdjęcia" title="Powiększ zdjęcia"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg></button>
         ${imgs.length > 1 ? `<button class="nav prev" data-act="prev" aria-label="Poprzednie zdjęcie">‹</button><button class="nav next" data-act="next" aria-label="Następne zdjęcie">›</button>` : ''}
         <span class="count" id="cnt">1 / ${imgs.length}</span></div>` : `<div class="noimg">${loadingDet ? 'Ładowanie zdjęć…' : 'Brak zdjęć dla tego mieszkania (pobrane przed włączeniem zapisu zdjęć).'}</div>`}
