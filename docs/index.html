@@ -416,11 +416,12 @@ function filtered() {
   let list = D.apts.filter(a => {
     if (key) return a.mem.some(m => linkKey(m.url) === key);
     if (q) return words.every(w => a.hay.includes(w));
-    if (S.view === 'fav') return isFlag(a, 'favorite');
+    const favs = S.view === 'fav'; // favourites: the other filters still apply, but hidden ones are listed too
+    if (favs && !isFlag(a, 'favorite')) return false;
     const chg = a.chg.length > 0 || !!a.chgKept; // opened this visit: stays until reload
     if (S.onlyChg && !chg) return false;
     // a favourite whose listings all ended is hidden, but its change is still shown here
-    if (!(S.onlyChg && !S.hidden) && (S.hidden ? !a.hid : a.hid)) return false;
+    if (!(S.onlyChg && !S.hidden) && (S.hidden ? !a.hid : a.hid && !favs)) return false;
     if (S.year === '1995' && a.year_tag !== '1995+') return false;
     if (S.year === 'old' && a.year_tag !== 'starsze') return false;
     if (S.year === 'unk' && a.year_tag !== 'rok nieznany') return false;
