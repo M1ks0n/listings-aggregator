@@ -260,7 +260,7 @@ const { renderLogin, renderPassword } = makeAuth({ sb, app, esc, onLogin: async 
 
 function loadPrefs() {
   const base = { view: 'all', year: 'all', onlyPriv: false, onlyPrimary: false, hidden: false, sort: 'new', limit: 30, mode: 'list', bar: false, q: '', onlyNew: false, onlyChg: false };
-  try { const p = Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30, q: '', onlyNew: false, onlyChg: false }); if (p.view === 'rej') p.view = 'all'; return p; } catch { return base; }
+  try { const p = Object.assign(base, JSON.parse(localStorage.getItem('prefs') || '{}'), { limit: 30, q: '', onlyNew: false, onlyChg: false }); if (p.view === 'rej') p.view = 'all'; if (p.onlyPriv + p.onlyPrimary + p.hidden > 1) p.onlyPriv = p.onlyPrimary = p.hidden = false; return p; } catch { return base; }
 }
 function savePrefs() { try { localStorage.setItem('prefs', JSON.stringify({ ...S, q: '', onlyNew: false, onlyChg: false })); } catch {} }
 
@@ -778,14 +778,13 @@ app.addEventListener('click', async e => {
   if (k === 'year') S.year = v;
   if (k === 'sort') S.sort = v;
   if (k === 'show') {
-    if (v === 'all') Object.assign(S, { onlyPriv: false, onlyPrimary: false, hidden: false, onlyNew: false, onlyChg: false });
-    if (v === 'chg') S.onlyChg = !S.onlyChg;
-    if (v === 'new') S.onlyNew = !S.onlyNew;
-    // the counter in the header: exactly the apartments it counts, whatever filters were set
-    if (v === 'newonly' || v === 'chgonly') Object.assign(S, { onlyNew: v === 'newonly', onlyChg: v === 'chgonly', sort: v === 'chgonly' ? 'new' : S.sort, onlyPriv: false, onlyPrimary: false, hidden: false, view: 'all', year: 'all', q: '' });
-    if (v === 'priv') S.onlyPriv = !S.onlyPriv;
-    if (v === 'prim') S.onlyPrimary = !S.onlyPrimary;
-    if (v === 'hidden') S.hidden = !S.hidden;
+    // one choice at a time: a click turns the others off, a click on the active one goes back to "Wszystkie"
+    const F = { chg: 'onlyChg', new: 'onlyNew', priv: 'onlyPriv', prim: 'onlyPrimary', hidden: 'hidden', chgonly: 'onlyChg', newonly: 'onlyNew' }[v];
+    const on = F && (!S[F] || v.endsWith('only')); // the header counters never switch their filter off
+    Object.assign(S, { onlyPriv: false, onlyPrimary: false, hidden: false, onlyNew: false, onlyChg: false });
+    if (on) S[F] = true;
+    // the counters in the header: exactly the apartments they count, whatever filters were set
+    if (v === 'newonly' || v === 'chgonly') Object.assign(S, { sort: v === 'chgonly' ? 'new' : S.sort, view: 'all', year: 'all', q: '' });
   }
   S.limit = 30; savePrefs(); render();
 });
