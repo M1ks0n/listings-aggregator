@@ -1,5 +1,8 @@
 """Read extra costs (commission, storage room, parking) out of listing descriptions with Gemini.
 
+The same answer also gives the address named in the text (see address.py). Listings whose costs were read
+before that are asked again for the address only, ADDRESS_BACKFILL (default 60) per run.
+
 Usage:
   python pipeline/costs.py                      # fill listing_details.costs for listings that lack it
   python pipeline/costs.py --test --ids a,b,c   # write results to cost_tests instead (model comparison)
@@ -20,6 +23,7 @@ import urllib.request
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import address  # noqa: E402
 from db import Supabase  # noqa: E402
 
 STATUS = ["w_cenie", "obowiazkowa_doplata", "opcjonalna_doplata", "brak", "nie_wiadomo"]
@@ -49,6 +53,9 @@ SCHEMA = {
         "parking": dict(ITEM, properties=dict(ITEM["properties"], kind={"type": "STRING", "enum": ["garaz", "miejsce_postojowe", "parking_dla_mieszkancow", "nie_dotyczy"]})),
         "public_parking": {"type": "STRING", "nullable": True},
         "joint_price": {"type": "BOOLEAN"},
+        "address_street": {"type": "STRING", "nullable": True},
+        "address_number": {"type": "STRING", "nullable": True},
+        "address_quote": {"type": "STRING", "nullable": True},
         "other": {
             "type": "ARRAY",
             "items": {
@@ -78,9 +85,12 @@ Zasady:
 - parking to WYŁĄCZNIE miejsce przypisane do mieszkania albo dostępne tylko dla mieszkańców: miejsce w garażu lub hali garażowej (kind "garaz"), własne miejsce postojowe na zewnątrz (kind "miejsce_postojowe"), parking osiedlowy za szlabanem lub bramą tylko dla mieszkańców bez przypisanego miejsca (kind "parking_dla_mieszkancow"). Parking na zamkniętym lub ogrodzonym terenie, za szlabanem albo za bramą na pilota to zawsze "parking_dla_mieszkancow", nawet gdy ogłoszenie nazywa go "ogólnodostępnym dla mieszkańców"; status "w_cenie", jeśli ogłoszenie nie podaje za niego opłaty, a public_parking zostaje wtedy null. Ogólnodostępne miejsca pod blokiem, przy ulicy, na osiedlu bez szlabanu, "łatwo zaparkować", "parking pod blokiem" bez informacji, że jest tylko dla mieszkańców, to NIE jest parking: zostaw parking jako "nie_wiadomo" (chyba że jest też prawdziwe miejsce) i opisz to krótko w public_parking (np. "ogólnodostępny parking pod blokiem"). Gdy nie ma takiej wzmianki, public_parking = null. Tytuł typu "mieszkanie z parkingiem" ani cecha z portalu typu "miejsce parkingowe" same nie wystarczają, liczy się opis.
 - other: inne jednorazowe opłaty dla kupującego przy zakupie (np. ogródek za dopłatą, umeblowanie za dopłatą). Nie wpisuj czynszu ani mediów. Nie wpisuj podatku PCC (kupujących to nie dotyczy, to ich pierwsze mieszkanie). price_pln to WYŁĄCZNIE kwota dopłaty ponad cenę mieszkania z ogłoszenia. Gdy ogłoszenie podaje zamiast dopłaty CAŁKOWITĄ cenę mieszkania w innym wariancie (np. "cena z wykończeniem: 720 000 zł", "opcja pod klucz 750 tys.", "z umeblowaniem 800 000 zł"), wpisz tę kwotę w total_price_pln, a price_pln zostaw null; dopłata zostanie policzona jako różnica. Przy widełkach (np. "720 000 – 760 000 zł") podaj dolną kwotę. Nie wpisuj tu samej ceny mieszkania z ogłoszenia.
 - quote: krótki dosłowny fragment ogłoszenia (do 15 słów), na którym się opierasz; null gdy brak.
+- address_street, address_number, address_quote: adres SAMEGO mieszkania w Krakowie, jeśli tytuł lub opis podaje go wprost. address_street w mianowniku, z przedrostkiem "ul.", "os." albo "al." (np. "przy ulicy Karola Bunsha" = "ul. Karola Bunsha", "na osiedlu Szkolnym" = "os. Szkolne"); address_number to numer budynku bez numeru lokalu (np. "50", "40A"), null gdy go nie ma; address_quote to dosłowny fragment tytułu lub opisu z tym adresem. Nie podawaj ulic z okolicy ("w pobliżu ul.", "blisko", "dojazd do", "obok", "w rejonie ulic", skrzyżowania, przystanki, ronda, sklepy, szkoły), adresu biura, agencji, syndyka ani notariusza, ani nazwy samej dzielnicy (np. "Azory", "Kliny", "Ruczaj") lub inwestycji. Gdy masz wątpliwość, wszystkie trzy pola = null.
 
 Cena mieszkania z ogłoszenia: {price} zł.
 Cechy z portalu: {features}
+
+Tytuł ogłoszenia (tylko do ustalenia adresu): {title}
 
 Opis ogłoszenia:
 {description}
@@ -188,18 +198,27 @@ def main():
     else:
         q = "costs=is.null&description=not.is.null&order=updated_at.desc&limit=" + str(limit)
     rows = db._req("GET", "listing_details?select=listing_id,description,features&" + q) or []
-    prices, private = {}, set()
+    address_only = set()
+    if not a.ids:
+        more = min(int(os.environ.get("ADDRESS_BACKFILL", "60")), max(0, limit - len(rows)))
+        old = db._req("GET", "listing_details?select=listing_id,description,features&costs=not.is.null&address_at=is.null"
+                      "&description=not.is.null&order=updated_at.desc&limit=" + str(more)) or []
+        address_only = {r["listing_id"] for r in old}
+        rows += old
+    prices, private, info = {}, set(), {}
     if rows:
         idq = ",".join(urllib.parse.quote(f'"{r["listing_id"]}"') for r in rows)
-        found = db._req("GET", f"listings?select=id,price,is_private&id=in.({idq})") or []
+        found = db._req("GET", f"listings?select=id,price,is_private,title,street&id=in.({idq})") or []
         prices = {r["id"]: r["price"] for r in found}
         private = {r["id"] for r in found if r.get("is_private")}
+        info = {r["id"]: r for r in found}
     print(f"{len(rows)} listings, models: {models}")
 
     for model in models:
         for r in rows:
             price = prices.get(r["listing_id"])
             text = PROMPT.format(price=price, features=", ".join(r.get("features") or [])[:1500],
+                                 title=(info.get(r["listing_id"]) or {}).get("title") or "",
                                  description=(r.get("description") or "")[:12000])
             t0 = time.time()
             try:
@@ -215,6 +234,9 @@ def main():
                 fix_variants(price, out)
                 fix_joint(out)
                 out["gross_pln"], out["gross_incomplete"] = gross(price, out)
+            known = info.get(r["listing_id"]) or {}
+            addr = address.from_model(r["listing_id"], known.get("title"), r.get("description"),
+                                      known.get("street"), out, model) if out else None
             now = dt.datetime.now(dt.timezone.utc).isoformat()
             if a.test:
                 db.insert("cost_tests", [{"listing_id": r["listing_id"], "model": model, "result": out,
@@ -222,8 +244,14 @@ def main():
                                           "tokens_out": usage.get("candidatesTokenCount")}])
             elif out:
                 db._req("PATCH", "listing_details?listing_id=eq." + urllib.parse.quote(r["listing_id"]),
-                        {"costs": out, "costs_model": model, "costs_at": now},
+                        {"address_at": now} if r["listing_id"] in address_only else
+                        {"costs": out, "costs_model": model, "costs_at": now, "address_at": now},
                         extra={"Prefer": "return=minimal"})
+                if addr:  # used from the next fetch on
+                    try:
+                        db.upsert("described_addresses", [addr], "listing_id")
+                    except Exception as e:
+                        print(f"address not saved: {type(e).__name__}: {str(e)[:150]}")
             print(model, r["listing_id"], ms, "ms", "ERR " + err if err else json.dumps(out, ensure_ascii=False)[:200])
             time.sleep(gap)
 

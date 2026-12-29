@@ -32,6 +32,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
+import address  # noqa: E402
 from db import Supabase, details_row, listing_row  # noqa: E402
 from check import check_pages, new_photos  # noqa: E402
 import criteria  # noqa: E402
@@ -266,6 +267,10 @@ def main():
     except Exception as e:
         print(f"area not loaded, using the district lists: {type(e).__name__}: {str(e)[:120]}")
     locator = Locator(cfg.get("location"), area)
+    try:  # street or estate named only in the description: better than the portal's rough point
+        address.apply(listings, address.load(db, run_started), locator.district_at)
+    except Exception as e:
+        print(f"described addresses not used: {type(e).__name__}: {str(e)[:150]}")
     mark_precision(listings)
     for l in listings:
         status, label = locator.classify(l)

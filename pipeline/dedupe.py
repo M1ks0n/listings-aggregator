@@ -47,7 +47,9 @@ def same_apartment(a, b):
     dp = abs(pa - pb) / max(pa, pb)
     geo = a.get("geo_exact") and b.get("geo_exact")
     d = _dist_m(a, b) if geo else None
-    same_street = bool(street_key(a.get("street")) and street_key(a.get("street")) == street_key(b.get("street")))
+    # a street or estate read from a description, without a building, does not count (address.py)
+    loose_street = a.get("_street_loose") or b.get("_street_loose")
+    same_street = bool(not loose_street and street_key(a.get("street")) and street_key(a.get("street")) == street_key(b.get("street")))
     near = same_street or (d is not None and d < 150)
     if dp == 0:
         if loose and not near:
