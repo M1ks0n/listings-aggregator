@@ -177,6 +177,7 @@ import { createClient } from 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 // project address and public key live in config.js
 import { SUPABASE_URL, SUPABASE_KEY } from './config.js';
 import { makeAuth } from './auth.js';
+import { alive } from './photos.js';
 import { makeCosts } from './costs.js';
 import { makeChanges, priceMove, unread } from './changes.js';
 const sb = createClient(SUPABASE_URL, SUPABASE_KEY, { auth: { persistSession: true, autoRefreshToken: true } });
@@ -582,7 +583,7 @@ const streetOf = a => a.mem.find(m => m.street)?.street || 'Ulica nie podana';
 function card(a) {
   const lead = a.mem[0] || {};
   const d = new Date(a.posted_at || a.first_seen);
-  const imgs = a.images || [];
+  const imgs = alive(a.images || []);
   const fav = isFlag(a, 'favorite'), cb = chgBadge(a);
   return `<article class="card ${a.isNew ? 'new' : a.chg.length ? 'chg' : ''}${gone(a) ? ' gone' : ''}${openId === a.cluster_id ? ' open' : ''}">
     <div class="ph">${imgs.length ? `<div class="track">${imgs.map((u, i) => `<img ${i ? 'loading="lazy"' : ''} referrerpolicy="no-referrer" src="${esc(u)}" alt="Zdjęcie ${i + 1} z ${imgs.length}" data-open="${esc(a.cluster_id)}">`).join('')}</div>
@@ -633,8 +634,8 @@ async function drawDetail() {
   const draw = (det) => {
     const box = document.getElementById('detail'); if (!box) return;
     const loadingDet = det === null; det = det || [];
-    const imgs = []; for (const d of det) for (const u of d.images || []) if (!imgs.includes(u)) imgs.push(u);
-    if (!imgs.length) { const i = a.image_url || a.mem.find(m => m.image_url)?.image_url; if (i) imgs.push(i); }
+    const imgs = []; for (const d of det) for (const u of alive(d.images || [])) if (!imgs.includes(u)) imgs.push(u);
+    if (!imgs.length) imgs.push(...alive([a.image_url || a.mem.find(m => m.image_url)?.image_url].filter(Boolean)));
     const descs = det.filter(d => d.description);
     const best = descs.sort((x, y) => (a.mem.findIndex(m => m.id === x.listing_id)) - (a.mem.findIndex(m => m.id === y.listing_id)))[0];
     const rent = det.find(d => d.rent)?.rent;
@@ -687,7 +688,7 @@ async function drawDetail() {
       ${best ? `<div class="sec"><h3>Opis</h3><div class="desc clip" id="desc">${esc(best.description)}</div><button class="link" data-act="desc">Pokaż cały opis</button></div>` : ''}
       ${feats.length ? `<div class="sec"><h3>Cechy z portali</h3><div class="tags">${feats.map(f => `<span class="tag">${esc(f.replace(/_types?::/g, ' ').replace(/::/g, ' '))}</span>`).join('')}</div></div>` : ''}
     </aside>`;
-    const track = document.getElementById('track');
+    const track = document.getElementById('track'); if (track) track._imgs = imgs;
     const mm = document.getElementById('minimap'); if (mm) mapJs().then(m => m.minimap(mm, a, mapCtx())).catch(() => {});
     track?.addEventListener('scroll', () => { const c = document.getElementById('cnt'); if (c) c.textContent = (Math.round(track.scrollLeft / track.clientWidth) + 1) + ' / ' + imgs.length; }, { passive: true });
     box.onclick = async e => {
