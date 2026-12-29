@@ -33,7 +33,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from db import Supabase, details_row, listing_row  # noqa: E402
-from check import check_pages  # noqa: E402
+from check import check_pages, new_photos  # noqa: E402
 import criteria  # noqa: E402
 from dedupe import build_clusters, cluster  # noqa: E402
 from geo import add_points, add_tram_distance, fetch_trams, mark_precision  # noqa: E402
@@ -230,10 +230,14 @@ def main():
     if not local_dir and not only:
         try:
             checked = check_pages([l for l in listings if l["id"] in existing and l["id"] not in touched], now)
-            counts = {}
-            for l, state, price in checked:
+            counts, photo_rows = {}, []
+            for l, state, price, photos in checked:
                 l["checked_at"] = run_started
                 counts[state] = counts.get(state, 0) + 1
+                photos = new_photos(l, state, photos)
+                if photos:
+                    l["image_url"], l["image_count"] = photos[0], len(photos)
+                    photo_rows.append({"listing_id": l["id"], "images": photos})
                 if state == "ended" and l.get("status") != "ended":
                     l["status"], l["ended_at"] = "ended", run_started
                     event(l, "ended", l.get("price"))
@@ -244,10 +248,13 @@ def main():
                     if moved(l.get("price"), price):
                         l["prev_price"], l["price"] = l["price"], price
                         event(l, "price", price)
+            if photo_rows:  # only the photos: descriptions and costs in the same rows stay as they are
+                db.upsert("listing_details", photo_rows, "listing_id", batch=100)
             if checked:
                 run_log.append({"portal": "check", "fetched": len(checked), "new_listings": 0, "est_cost_usd": 0,
                                 "note": ", ".join(f"{k or 'nieczytelne'}: {v}" for k, v in sorted(counts.items(), key=str))
-                                + f"; zdarzen: {sum(1 for e in events if e['event'] != 'added')}",
+                                + f"; zdarzen: {sum(1 for e in events if e['event'] != 'added')}"
+                                + f"; odswiezone zdjecia: {len(photo_rows)}",
                                 "ok": False, "started_at": run_started})
         except Exception as e:
             print(f"page check failed: {type(e).__name__}: {str(e)[:150]}")
