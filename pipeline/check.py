@@ -7,6 +7,9 @@ A page that cannot be read or understood changes nothing (it is checked again in
 
 Each run checks up to CHECK_PER_RUN listings that were not checked in the last MIN_AGE_HOURS,
 so with four runs a day every active listing is read about once a day.
+
+Photo addresses are refreshed from the same pages: Otodom signs them and changes the key from time
+to time (on 23.12.2026 every older address stopped working), OLX replaces the files when an ad is edited.
 """
 import datetime as dt
 import json
@@ -17,7 +20,7 @@ import urllib.request
 
 from sources import offer_key
 
-CHECK_PER_RUN = 120
+CHECK_PER_RUN = 200
 MIN_AGE_HOURS = 20
 RECHECK_ENDED_DAYS = 14  # ended listings are still read for a while, in case they come back
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
@@ -80,6 +83,61 @@ def parse_page(portal, url, status, final_url, html):
     return None, None
 
 
+def page_photos(portal, html):
+    """Current photo addresses on a listing page (Otodom and OLX), in page order; [] when not found."""
+    if not html:
+        return []
+    if portal == "otodom":
+        m = re.search(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', html, re.S)
+        if not m:
+            return []
+        ad = (json.loads(m.group(1)).get("props", {}).get("pageProps", {}) or {}).get("ad") or {}
+        urls = [(i or {}).get("large") or (i or {}).get("url") for i in ad.get("images") or []]
+    elif portal == "olx":
+        main = []
+        for m in re.finditer(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+            try:
+                d = json.loads(m.group(1))
+            except ValueError:
+                continue
+            if isinstance(d, dict) and d.get("@type") == "Product":
+                main = d.get("image") or []
+                main = [main] if isinstance(main, str) else main
+                break
+        if not main:
+            return []
+        urls = main  # the structured data may hold only some photos, the page state has all of them
+        for m in re.finditer(r'\\"photos\\":\[(.*?)\]', html):
+            try:
+                found = json.loads("[" + json.loads('"' + m.group(1) + '"') + "]")
+            except ValueError:
+                continue
+            if found and all(isinstance(u, str) for u in found) and _file(found[0]) == _file(main[0]):
+                urls = found
+                break
+        urls = [u.split(";s=")[0] + ";s=800x600" for u in urls if isinstance(u, str)]
+    else:
+        return []
+    return list(dict.fromkeys(u for u in urls if isinstance(u, str) and u.startswith("https://")))
+
+
+def _file(url):
+    """The photo file behind an address, without the signature (Otodom) or the size (OLX)."""
+    part = str(url or "").split("/files/")[-1].split("/")[0]
+    return part.rsplit(".", 1)[0]
+
+
+def new_photos(l, state, photos):
+    """Photo addresses to save for a listing, or None when the saved ones are still right."""
+    if not photos or photos[0] == l.get("image_url") and (state == "ended" or len(photos) == l.get("image_count")):
+        return None
+    # the page of an ended listing keeps only the first photo: use it only when the saved
+    # addresses are dead, i.e. the same file now has another signature
+    if state == "ended" and _file(photos[0]) != _file(l.get("image_url")):
+        return None
+    return photos if state in ("active", "ended") else None
+
+
 def fetch_page(url, timeout_s=30):
     req = urllib.request.Request(url, headers={"User-Agent": UA, "Accept": "text/html,application/xhtml+xml",
                                                "Accept-Language": "pl-PL,pl;q=0.9"})
@@ -87,7 +145,7 @@ def fetch_page(url, timeout_s=30):
         with urllib.request.urlopen(req, timeout=timeout_s) as resp:
             return resp.status, resp.geturl(), resp.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
-        return e.code, url, ""
+        return e.code, url, e.read().decode("utf-8", "replace")
 
 
 def due(listings, now, limit=CHECK_PER_RUN):
@@ -109,21 +167,28 @@ def due(listings, now, limit=CHECK_PER_RUN):
 
 
 def check_pages(listings, now, pause_s=0.7):
-    """[(listing, state, price)] for the listings due; per-portal sanity check against site errors."""
+    """[(listing, state, price, photos)] for the listings due; per-portal sanity check against site errors."""
     results = []
     for l in due(listings, now):
+        photos = []
         try:
-            state, price = parse_page(l["portal"], l["url"], *fetch_page(l["url"]))
+            status, final_url, html = fetch_page(l["url"])
+            state, price = parse_page(l["portal"], l["url"], status, final_url, html)
+            if offer_key(l["portal"], (final_url or l["url"]).split("#")[0]) == offer_key(l["portal"], l["url"]):
+                try:
+                    photos = page_photos(l["portal"], html)
+                except Exception as e:  # photos never spoil the price and status check
+                    print(f"photos {l['id']}: {type(e).__name__}: {str(e)[:100]}")
         except Exception as e:  # network trouble or an unexpected page: try again next run
             print(f"check {l['id']}: {type(e).__name__}: {str(e)[:100]}")
             state, price = None, None
-        results.append((l, state, price))
+        results.append((l, state, price, photos))
         time.sleep(pause_s)
     # if a portal suddenly "ends" most of what was read, it is more likely a block or a site change
-    for portal in {l["portal"] for l, _, _ in results}:
+    for portal in {l["portal"] for l, *_ in results}:
         mine = [r for r in results if r[0]["portal"] == portal]
-        ended = sum(1 for _, s, _ in mine if s == "ended")
+        ended = sum(1 for _, s, *_ in mine if s == "ended")
         if len(mine) >= 6 and ended > len(mine) / 2:
             print(f"check {portal}: {ended} of {len(mine)} look ended, ignored as a likely block")
-            results = [(l, None if l["portal"] == portal and s == "ended" else s, p) for l, s, p in results]
+            results = [(l, None if l["portal"] == portal and s == "ended" else s, p, ph) for l, s, p, ph in results]
     return results
