@@ -39,6 +39,9 @@ def mark_precision(listings):
         if l.get("lat") is not None and l.get("lon") is not None:
             by_point.setdefault(_point(l), []).append(l)
     for l in listings:
+        if l.get("_addr"):  # point found from the address in the description (address.py)
+            l["_geo"] = l["_addr"]
+            continue
         if l.get("lat") is None or l.get("lon") is None:
             l["_geo"] = ("area", None)
             continue
