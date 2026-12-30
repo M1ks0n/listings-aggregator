@@ -10,6 +10,8 @@ so with four runs a day every active listing is read about once a day.
 
 Photo addresses are refreshed from the same pages: Otodom signs them and changes the key from time
 to time (on 23.12.2026 every older address stopped working), OLX replaces the files when an ad is edited.
+Gratka does the same when an agency uploads the photos again, and serves a "BRAK ZDJĘĆ" picture (with
+status 200) under the old addresses.
 """
 import datetime as dt
 import json
@@ -67,6 +69,8 @@ def parse_page(portal, url, status, final_url, html):
         m = re.search(r'\\"isActive\\":(true|false)', html)
         if m and m.group(1) == "false":
             return "ended", None
+    if portal == "gratka" and "To ogłoszenie nie jest już dostępne" in html:
+        return "ended", None  # the page of a removed listing still answers 200
     offers = []
     for m in re.finditer(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S):
         try:
@@ -84,7 +88,7 @@ def parse_page(portal, url, status, final_url, html):
 
 
 def page_photos(portal, html):
-    """Current photo addresses on a listing page (Otodom and OLX), in page order; [] when not found."""
+    """Current photo addresses on a listing page (Otodom, OLX and Gratka), in page order; [] when not found."""
     if not html:
         return []
     if portal == "otodom":
@@ -116,14 +120,36 @@ def page_photos(portal, html):
                 urls = found
                 break
         urls = [u.split(";s=")[0] + ";s=800x600" for u in urls if isinstance(u, str)]
+    elif portal == "gratka":
+        urls = []
+        for m in re.finditer(r'<script[^>]*application/ld\+json[^>]*>(.*?)</script>', html, re.S):
+            try:
+                _images(json.loads(m.group(1)), urls)
+            except ValueError:
+                continue
+        # the structured data links the 600 px copies, the scraper saves the 900 px ones
+        urls = [u.replace("/3x2_m:", "/3x2_l:") for u in urls if isinstance(u, str) and "/thumb/" in u]
     else:
         return []
     return list(dict.fromkeys(u for u in urls if isinstance(u, str) and u.startswith("https://")))
 
 
+def _images(node, out):
+    """Addresses of all schema.org ImageObject photos in a JSON-LD tree, in document order."""
+    if isinstance(node, dict):
+        if node.get("@type") == "ImageObject":
+            out.append(node.get("contentUrl") or node.get("url"))
+        for v in node.values():
+            _images(v, out)
+    elif isinstance(node, list):
+        for v in node:
+            _images(v, out)
+    return out
+
+
 def _file(url):
-    """The photo file behind an address, without the signature (Otodom) or the size (OLX)."""
-    part = str(url or "").split("/files/")[-1].split("/")[0]
+    """The photo file behind an address, without the signature (Otodom) or the size (OLX, Gratka)."""
+    part = re.split(r"/files/|/thumb/", str(url or ""))[-1].split("/")[0]
     return part.rsplit(".", 1)[0]
 
 
