@@ -3,9 +3,14 @@
 const dead = new Set();
 export const alive = imgs => imgs.filter(u => !dead.has(u));
 
-document.addEventListener('error', e => {
-  const im = e.target;
-  if (im.tagName !== 'IMG') return;
+// Gratka answers with a "BRAK ZDJĘĆ" picture instead of an error when a photo is gone; it always has
+// this size, real photos there are at most 600 px high and 900 px wide in other proportions.
+const placeholder = im => im.naturalWidth === 847 && im.naturalHeight === 518 && /staticmorizon|cdngr/.test(im.src);
+
+document.addEventListener('error', e => { if (e.target.tagName === 'IMG') drop(e.target); }, true);
+document.addEventListener('load', e => { if (e.target.tagName === 'IMG' && placeholder(e.target)) drop(e.target); }, true);
+
+function drop(im) {
   if (im.closest('.mini')) return im.remove(); // small card on the map
   const tr = im.closest('.card .ph .track, .gal .track');
   if (!tr) return; // the large gallery has its own fallback
@@ -25,4 +30,4 @@ document.addEventListener('error', e => {
   } else {
     box.outerHTML = '<div class="noimg">Zdjęcia nie są już dostępne na portalu.</div>';
   }
-}, true);
+}
