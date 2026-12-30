@@ -137,7 +137,8 @@ def from_adresowo(r):
              build_year=year_of(r.get("buildYear")), market=market_of(r.get("market")),
              is_private=r.get("sellerType") == "private", district_raw=m.group(1) if m else None,
              street=street if has_street else None, lat=r.get("latitude"), lon=r.get("longitude"),
-             geo_exact=has_street, image_url=r.get("mainImage"), image_count=r.get("imageCount"))
+             geo_exact=has_street, image_url=r.get("mainImage"),
+             image_count=len(_own_photos(r.get("images"))) or r.get("imageCount"))
     d["loc_text"] = " ".join(str(x) for x in [loc, d["title"]] if x)
     return d
 
@@ -168,13 +169,31 @@ def _text(html):
     return t.strip()[:20000] or None
 
 
-def _imgs(xs):
+def _imgs(xs, limit=60):
     out = []
     for x in xs or []:
         u = x if isinstance(x, str) else (x or {}).get("url")
         if u and u not in out:
             out.append(u)
-    return out[:60]
+    return out[:limit]
+
+
+def _own_photos(xs):
+    """Adresowo: the scraper returns every picture on the page, so the photos come in several sizes and
+    with covers of similar offers. The address holds the listing's number, the photo and the size
+    (.../43414e_c087_xbig-...): keep the photos of this listing only, each once, in the largest size."""
+    size = {"xbig": 3, "big": 2, "small": 1}
+    own, best, other = None, {}, []
+    for u in _imgs(xs, None):
+        m = re.search(r"/([0-9a-f]+)_([0-9a-f]+)_([a-z]+)(?:@2x)?[-.][^/]*$", u)
+        if not m:
+            other.append(u)
+            continue
+        own = own or m.group(1)  # the page starts with the listing's own gallery
+        rank = size.get(m.group(3), 0)
+        if m.group(1) == own and (m.group(2) not in best or rank > best[m.group(2)][0]):
+            best[m.group(2)] = (rank, u)
+    return [u for _, u in best.values()][:60] or other[:60]
 
 
 def _list(*xs):
@@ -204,7 +223,7 @@ def details_of(portal, r):
         return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
                 "features": _list(r.get("tags"), r.get("equipments"), r.get("facilities")), "rent": None}
     if portal == "adresowo":
-        return {"description": _text(r.get("description")), "images": _imgs(r.get("images")),
+        return {"description": _text(r.get("description")), "images": _own_photos(r.get("images")),
                 "features": _list(r.get("features"), r.get("equipment"), r.get("attributes"),
                                   ("dodatkowe opłaty: " + str(r["extraCharges"])) if r.get("extraCharges") else None),
                 "rent": None}
